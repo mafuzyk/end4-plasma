@@ -185,8 +185,11 @@ Item {
     MaterialShape {
         id: centeredWallpaperShapeItem
         anchors.centerIn: parent
-        width: root.centeredShapeRenderSize
-        height: root.centeredShapeRenderSize
+        // Invisible Qt Quick canvases can retain a full backing image. The
+        // mask follows this size too. Keep both tiny until the effect is used;
+        // centeredWallpaperEnabled stays true throughout the disable animation.
+        width: root.centeredWallpaperEnabled ? root.centeredShapeRenderSize : 1
+        height: width
         color: root.wallpaperIsVideo || root.collageMode ? "transparent" : root.centeredWallpaperColor
         shape: root.centeredWallpaperShape
         transformOrigin: Item.Center
@@ -219,7 +222,7 @@ Item {
             }
         }
 
-        layer.enabled: true
+        layer.enabled: root.centeredWallpaperEnabled
         layer.effect: OpacityMask {
             maskSource: MaterialShape {
                 width: centeredWallpaperShapeItem.width
