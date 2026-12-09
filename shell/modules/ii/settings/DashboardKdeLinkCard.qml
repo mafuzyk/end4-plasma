@@ -18,15 +18,19 @@ DashboardCard {
     property string icon: "settings"
     property string kcm: ""
     property var tileShape: MaterialShape.Shape.Cookie6Sided
-    readonly property bool hovered: cardMouse.containsMouse
-    readonly property color onTint: Appearance.colors.colOnSecondaryContainer
-    // Same container surface as the native Plasma cards so the group reads as
-    // one family; hover adds the primary outline the other link cards used.
-    tint: hovered
-        ? Appearance.colors.colSecondaryContainerHover
-        : Appearance.colors.colSecondaryContainer
-    border.width: hovered ? 1 : 0
-    border.color: Appearance.colors.colPrimary
+    readonly property bool hovered: cardHover.hovered || activeFocus
+    objectName: "plasma-link-" + kcm
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Link
+    Accessible.name: title
+    Accessible.description: subtitle
+    Accessible.onPressAction: root.launch()
+    Keys.onReturnPressed: root.launch()
+    Keys.onSpacePressed: root.launch()
+    readonly property color onTint: Appearance.colors.colOnLayer1
+    tint: hovered ? Appearance.colors.colLayer1Hover : Appearance.colors.colLayer1
+    border.width: 1
+    border.color: hovered ? Appearance.colors.colPrimary : Appearance.colors.colOutlineVariant
     implicitHeight: content.implicitHeight + content.anchors.margins * 2
     Behavior on tint {
         ColorAnimation { duration: 140 }
@@ -35,21 +39,21 @@ DashboardCard {
         if (root.kcm.length > 0)
             Quickshell.execDetached(["systemsettings", root.kcm]);
     }
-    ColumnLayout {
-        id: content
+    Item {
+        id: contents
         anchors.fill: parent
-        anchors.margins: 14
-        spacing: 8
-        Item { Layout.fillHeight: true }
         RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
+            id: content
+            anchors.centerIn: parent
+            width: Math.max(0, parent.width - anchors.margins * 2)
+            anchors.margins: 12
+            spacing: 8
             MaterialShapeWrappedMaterialSymbol {
                 shape: root.tileShape
                 text: root.icon
-                iconSize: 22
+                iconSize: 17
                 fill: 1
-                padding: 9
+                padding: 6
                 color: Appearance.colors.colSecondary
                 colSymbol: Appearance.colors.colOnSecondary
             }
@@ -61,12 +65,10 @@ DashboardCard {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     text: root.title
-                    font.pixelSize: Appearance.font.pixelSize.larger
+                    font.pixelSize: Appearance.font.pixelSize.normal
                     font.weight: Font.DemiBold
                     color: root.onTint
-                    wrapMode: Text.WordWrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                 }
                 StyledText {
                     Layout.fillWidth: true
@@ -74,27 +76,19 @@ DashboardCard {
                     text: root.subtitle
                     font.pixelSize: Appearance.font.pixelSize.smaller
                     color: root.onTint
-                    wrapMode: Text.WordWrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                     visible: text.length > 0
                 }
             }
             MaterialSymbol {
                 Layout.alignment: Qt.AlignTop
                 text: "open_in_new"
-                iconSize: 20
+                iconSize: 16
                 fill: 1
                 color: root.hovered ? Appearance.colors.colPrimary : root.onTint
             }
         }
-        Item { Layout.fillHeight: true }
     }
-    MouseArea {
-        id: cardMouse
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: root.launch()
-    }
+    HoverHandler { id: cardHover; cursorShape: Qt.PointingHandCursor }
+    TapHandler { onTapped: root.launch() }
 }

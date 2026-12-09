@@ -730,32 +730,29 @@ test("the displays card renders the rollback banner with keep and revert actions
     assert.match(card, /PlasmaSettings\.resetDraft\(root\.domain\)/);
     assert.match(card, /root\.domain === "displays" && PlasmaSettings\.pendingDisplayRollback !== null/);
 });
-test("each native Plasma card reserves its content height in the dashboard grid", () => {
-    const native = [...cards(identity), ...powerCards(identity), ...windowCards(identity)]
-        .filter(card => card.type === "plasma");
-    for (const card of native) {
-        assert.ok(Number.isInteger(card.rows) && card.rows >= 2, card.key + " declares a row span");
-        assert.ok(card.rows <= 3, card.key + " stays within a readable card height");
-    }
+test("Dashboard Plasma packs native content lanes separately from compact KDE links", () => {
     const page = read("shell/modules/ii/settings/DashboardSettingsPage.qml");
-    assert.match(page, /if \(entry\.rows\) return \[entry\.w \?\? baseSpan\(entry\.type\)\[0\], entry\.rows\]/);
-    // Auto-stretching a one-row link card to fill a tall neighbour is what
-    // produced the empty Plasma blocks; those types keep their designed span.
-    assert.match(page, /entry\.type === "kde" \|\| entry\.type === "plasma"/);
+    assert.match(page, /allCards\.every\(e => e\.type === "plasma" \|\| e\.type === "kde"\)/);
+    assert.match(page, /native\.map\(e => \(\{ entry: e, w: capacity, h: 1, plasmaLane: true/);
+    assert.match(page, /if \(it\.plasmaLane\)[\s\S]{0,420}rowH\[r\] = height/);
+    assert.match(page, /onPlasmaContentHeightChanged:[\s\S]{0,450}Qt\.callLater\(root\.recordPlasmaHeight/);
 });
-test("the Plasma card sizes from its content instead of a fixed 210 px tile", () => {
+test("all Plasma cards size to their content and wrap supporting labels at narrow widths", () => {
     const card = read("shell/modules/ii/settings/DashboardPlasmaCard.qml");
-    assert.match(card, /implicitHeight: cardBody\.implicitHeight \+ cardBody\.anchors\.margins \* 2/);
-    // One control per row: paired chips truncated to "..." at narrow widths.
     const config = read("shell/modules/ii/settings/pages/PlasmaConfig.qml");
-    assert.match(config, /Layout\.preferredHeight: Math\.max\(120, item\?\.implicitHeight \?\? 0\)/);
-    assert.doesNotMatch(config, /modelData\.type === "plasma" \? 210/);
+    assert.match(card, /implicitHeight: cardBody\.implicitHeight \+ root\.cardPadding \* 2/);
+    assert.match(card, /component ControlRow: GridLayout[\s\S]{0,100}columns: root\.stackControls \? 1 : 2/);
+    assert.match(card, /component RowLabel: StyledText[\s\S]{0,325}wrapMode: Text\.Wrap/);
+    assert.match(card, /text: root\.subtitle[\s\S]{0,220}wrapMode: Text\.Wrap/);
+    assert.match(config, /page\.width - 32/);
+    assert.match(config, /nativeItems: items\.filter\(item => item\.type === "plasma"\)/);
+    assert.match(config, /links: sec\.items\.filter\(item => item\.type === "kde"\)/);
 });
-test("the Plasma card uses the dashboard container surface and no alpha text", () => {
+test("Plasma reuses readable Material surface roles, real toggles and semantic accents", () => {
     const card = read("shell/modules/ii/settings/DashboardPlasmaCard.qml");
-    assert.match(card, /tint: Appearance\.colors\.colSecondaryContainer/);
-    assert.match(card, /readonly property color onTint: Appearance\.colors\.colOnSecondaryContainer/);
-    // Text alpha is not a contrast strategy: secondary lines use the same
-    // token at a smaller size instead of 0.7 opacity.
+    assert.match(card, /tint: root\.featured \? ink\.colPrimaryContainer : ink\.colLayer1/);
+    assert.match(card, /readonly property color onTint: root\.featured \? ink\.colOnPrimaryContainer : ink\.colOnLayer1/);
+    assert.match(card, /root\.powerDomain \? ink\.colTertiary/);
+    assert.match(card, /component ToggleRow[\s\S]{0,420}StyledSwitch/);
     assert.doesNotMatch(card, /color: root\.onTint\s*\n\s*opacity: 0\./);
 });

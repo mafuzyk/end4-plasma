@@ -240,7 +240,37 @@ Item {
         return placed;
     }
 
+    property var plasmaCardHeights: ({})
+
+    function recordPlasmaHeight(key, height) {
+        const measured = Math.ceil(height);
+        if (measured > 0 && plasmaCardHeights[key] !== measured)
+            plasmaCardHeights = Object.assign({}, plasmaCardHeights, { [key]: measured });
+    }
+
+    function packPlasmaRows(cards, capacity) {
+        const native = cards.filter(e => e.type === "plasma");
+        const links = cards.filter(e => e.type === "kde");
+        const nativeTiles = native.map(e => ({ entry: e, w: capacity, h: 1, plasmaLane: true }));
+        // The lead control anchors a section; shortcuts remain visible near it
+        // instead of disappearing beneath every multi-control form.
+        const placed = nativeTiles.splice(0, 1);
+        const perRow = capacity === 4 ? 3 : Math.max(1, Math.floor(capacity / 2));
+        for (let i = 0; i < links.length; i += perRow) {
+            const lane = links.slice(i, i + perRow);
+            let left = capacity;
+            lane.forEach((entry, j) => {
+                const w = Math.floor(left / (lane.length - j));
+                placed.push({ entry: entry, w: w, h: 1, plasmaLane: true });
+                left -= w;
+            });
+        }
+        return placed.concat(nativeTiles);
+    }
+
     function packRows(allCards, capacity) {
+        if (allCards.length > 0 && allCards.every(e => e.type === "plasma" || e.type === "kde"))
+            return packPlasmaRows(allCards, capacity);
         if (allCards.length > 0 && allCards[0].ordered) return packSequential(allCards, capacity);
         const enables = allCards.filter(c => isEnableCard(c));
         const cards = allCards.filter(c => !isEnableCard(c));
@@ -325,6 +355,7 @@ Item {
 
         const occ = [];
         const rowH = [];
+        const plasmaRows = new Map();
         const map = {};
         let floor = 0;
 
@@ -368,6 +399,13 @@ Item {
                         for (let dc = 0; dc < it.w; dc++)
                             occ[r + dr][found + dc] = true;
                     map[it.entry.id] = { col: found, row: r, w: it.w, h: it.h };
+                    if (it.plasmaLane) {
+                        const estimate = it.entry.type === "kde" ? 68 : 205;
+                        const cardHeight = root.plasmaCardHeights[it.entry.id] ?? estimate;
+                        const height = Math.max(plasmaRows.get(r) ?? 0, cardHeight);
+                        plasmaRows.set(r, height);
+                        rowH[r] = height;
+                    }
                     break;
                 }
             }
@@ -644,6 +682,17 @@ Item {
                         id: slot
                         required property int index
                         required property var modelData
+
+                        readonly property bool plasmaTile: modelData.type === "plasma" || modelData.type === "kde"
+                        readonly property real plasmaContentHeight: plasmaTile ? (item?.implicitHeight ?? 0) : 0
+                        onPlasmaContentHeightChanged: {
+                            // Loader width may be settling inside layoutResult's
+                            // current evaluation; commit its measurement next turn.
+                            const key = modelData.id;
+                            const height = plasmaContentHeight;
+                            if (height > 0)
+                                Qt.callLater(root.recordPlasmaHeight, key, height);
+                        }
 
                         readonly property var place: root.layoutMap[modelData.id] ?? null
                         property var lastPlace: null

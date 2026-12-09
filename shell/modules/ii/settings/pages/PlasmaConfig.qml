@@ -9,6 +9,7 @@ import "../plasmaSettings.js" as PlasmaCatalog
 ContentPage {
     id: page
     forceWidth: true
+    baseWidth: Math.max(0, Math.min(1080, page.width - 32))
 
     readonly property var shapePool: [
         MaterialShape.Shape.Cookie6Sided,
@@ -28,54 +29,60 @@ ContentPage {
         }));
     }
 
+    component PlasmaNativeTile: DashboardPlasmaCard {
+        required property var modelData
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.topMargin: 4
+        domain: modelData.domain ?? "desktops"
+        title: modelData.title
+        subtitle: modelData.subtitle ?? ""
+        icon: modelData.icon
+        kcm: modelData.kcm ?? ""
+        tileShape: modelData.shape
+    }
+
     component PlasmaSection: ContentSection {
         id: sec
         property var items: []
+        readonly property var nativeItems: items.filter(item => item.type === "plasma")
+
+        Repeater {
+            model: sec.nativeItems.slice(0, 1)
+            delegate: PlasmaNativeTile {}
+        }
 
         GridLayout {
+            id: linksGrid
+            readonly property var links: sec.items.filter(item => item.type === "kde")
             Layout.fillWidth: true
-            columns: page.width < 680 ? 1 : 2
-            columnSpacing: 12
-            rowSpacing: 12
+            Layout.topMargin: visible ? 4 : 0
+            columns: Math.min(links.length || 1, width >= 700 ? 3 : width >= 480 ? 2 : 1)
+            columnSpacing: 8
+            rowSpacing: 8
+            visible: links.length > 0
 
             Repeater {
-                model: sec.items
-                delegate: Loader {
+                model: linksGrid.links
+                delegate: DashboardKdeLinkCard {
                     required property var modelData
+                    // An odd last shortcut fills its row instead of leaving a hole.
+                    required property int index
+                    Layout.columnSpan: index === linksGrid.links.length - 1 && index % linksGrid.columns === 0
+                        ? linksGrid.columns : 1
                     Layout.fillWidth: true
-                    Layout.alignment: Qt.AlignTop
-                    // The card reports its own content height (header + rows +
-                    // status). Shallow domains stay compact instead of
-                    // stretching into empty blocks; deep ones never clip.
-                    Layout.preferredHeight: Math.max(120, item?.implicitHeight ?? 0)
-                    sourceComponent: modelData.type === "plasma" ? plasmaCardComp : kdeLinkComp
-
-                    Component {
-                        id: plasmaCardComp
-                        DashboardPlasmaCard {
-                            anchors.fill: parent
-                            domain: modelData.domain ?? "desktops"
-                            title: modelData.title
-                            subtitle: modelData.subtitle ?? ""
-                            icon: modelData.icon
-                            kcm: modelData.kcm ?? ""
-                            tileShape: modelData.shape
-                        }
-                    }
-
-                    Component {
-                        id: kdeLinkComp
-                        DashboardKdeLinkCard {
-                            anchors.fill: parent
-                            title: modelData.title
-                            subtitle: modelData.subtitle ?? ""
-                            icon: modelData.icon
-                            kcm: modelData.kcm ?? ""
-                            tileShape: modelData.shape
-                        }
-                    }
+                    Layout.minimumWidth: 0
+                    title: modelData.title
+                    subtitle: modelData.subtitle ?? ""
+                    icon: modelData.icon
+                    kcm: modelData.kcm ?? ""
+                    tileShape: modelData.shape
                 }
             }
+        }
+        Repeater {
+            model: sec.nativeItems.slice(1)
+            delegate: PlasmaNativeTile {}
         }
     }
 

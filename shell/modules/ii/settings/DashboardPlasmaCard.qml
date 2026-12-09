@@ -41,20 +41,30 @@ DashboardCard {
     readonly property var displayScales: PlasmaSettings.displayScaleOptions(root.draft.scale)
     readonly property var profileChoices: root.snap.profileChoices ?? []
     readonly property var suspendActions: [0, 1, 2, 8]
-    // Container surface, matching the dashboard cards that hold controls
-    // (DashboardSliderCard / DashboardTextCard). A plain layer-1 card left the
-    // Plasma group as the only flat card family on the page.
-    tint: Appearance.colors.colSecondaryContainer
-    readonly property color onTint: Appearance.colors.colOnSecondaryContainer
-    readonly property color controlTint: Appearance.colors.colSecondaryContainerHover
-    readonly property color controlActive: Appearance.colors.colSecondaryContainerActive
-    readonly property color accentTint: Appearance.colors.colSecondary
-    readonly property color onAccentTint: Appearance.colors.colOnSecondary
+    // Match neighboring Settings controls: quiet surface, expressive semantic
+    // icon, and a slightly raised control area instead of an all-over tint.
+    readonly property var ink: Appearance.colors
+    readonly property bool powerDomain: root.domain === "idleLock" || root.domain === "power" || root.domain === "nightLight"
+    readonly property bool featured: root.domain === "desktops"
+    tint: root.featured ? ink.colPrimaryContainer : ink.colLayer1
+    readonly property color onTint: root.featured ? ink.colOnPrimaryContainer : ink.colOnLayer1
+    readonly property color controlTint: root.featured ? ink.colPrimaryContainerHover : ink.colLayer2
+    readonly property color controlActive: root.featured ? ink.colPrimaryContainerActive : ink.colLayer2Active
+    readonly property color accentTint: root.featured ? ink.colPrimary
+        : root.powerDomain ? ink.colTertiary
+        : root.domain === "displays" ? ink.colPrimary : ink.colSecondary
+    readonly property color onAccentTint: root.featured ? ink.colOnPrimary
+        : root.powerDomain ? ink.colOnTertiary
+        : root.domain === "displays" ? ink.colOnPrimary : ink.colOnSecondary
+    readonly property int cardPadding: 16
+    readonly property int controlColumns: width >= 610 * Math.max(1, Appearance.font.pixelSize.small / 14) ? 2 : 1
+    readonly property bool stackControls: width < 300 * Math.max(1, Appearance.font.pixelSize.small / 14)
+    objectName: "plasma-card-" + domain
     readonly property bool displayLocked: root.domain === "displays" && PlasmaSettings.pendingDisplayRollback !== null
     // Content-driven height for the scrollable settings page (Minimal /
     // Default). In the dashboard grid the tile anchors fill(), so this is only
     // used when the card is allowed to size itself.
-    implicitHeight: cardBody.implicitHeight + cardBody.anchors.margins * 2
+    implicitHeight: cardBody.implicitHeight + root.cardPadding * 2
     function suspendActionLabel(value) {
         if (value === 1)
             return Translation.tr("Sleep");
@@ -149,10 +159,19 @@ DashboardCard {
         Layout.alignment: Qt.AlignVCenter
         font.pixelSize: Appearance.font.pixelSize.small
         color: root.onTint
-        elide: Text.ElideRight
-        maximumLineCount: 1
+        wrapMode: Text.Wrap
     }
-    component Stepper: RowLayout {
+
+    component ControlRow: GridLayout {
+        columns: root.stackControls ? 1 : 2
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.alignment: Qt.AlignTop
+        columnSpacing: 10
+        rowSpacing: 3
+    }
+
+    component Stepper: ControlRow {
         id: stepper
         property string label: ""
         property real value: 0
@@ -162,28 +181,21 @@ DashboardCard {
         property string suffix: ""
         property string display: ""
         signal stepped(real delta)
-        implicitHeight: 32
-        Layout.minimumHeight: 32
-        Layout.maximumHeight: 56
-        Layout.fillHeight: true
-        Layout.fillWidth: true
-        spacing: 8
-        RowLabel {
-            text: stepper.label
-        }
+        RowLabel { text: stepper.label }
         Rectangle {
-            implicitWidth: 108
-            implicitHeight: 30
-            radius: 15
+            implicitWidth: 112
+            implicitHeight: 34
+            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+            radius: Appearance.rounding.full
             color: root.controlTint
             RowLayout {
                 anchors.fill: parent
                 anchors.margins: 2
                 spacing: 0
                 RippleButton {
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    buttonRadius: 13
+                    implicitWidth: 30
+                    implicitHeight: 30
+                    buttonRadius: 15
                     enabled: stepper.value > stepper.minimum
                     colBackground: "transparent"
                     colBackgroundHover: root.controlActive
@@ -203,13 +215,11 @@ DashboardCard {
                     font.pixelSize: Appearance.font.pixelSize.small
                     font.weight: Font.Medium
                     color: root.onTint
-                    elide: Text.ElideRight
-                    maximumLineCount: 1
                 }
                 RippleButton {
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    buttonRadius: 13
+                    implicitWidth: 30
+                    implicitHeight: 30
+                    buttonRadius: 15
                     enabled: stepper.value < stepper.maximum
                     colBackground: "transparent"
                     colBackgroundHover: root.controlActive
@@ -225,88 +235,95 @@ DashboardCard {
             }
         }
     }
-    component CycleChip: RowLayout {
+
+    component CycleChip: ControlRow {
         id: chip
         property string label: ""
         property string value: ""
         property bool available: true
         signal cycled()
-        implicitHeight: 32
-        Layout.minimumHeight: 32
-        Layout.maximumHeight: 56
-        Layout.fillHeight: true
-        Layout.fillWidth: true
-        spacing: 8
-        RowLabel {
-            text: chip.label
-        }
+        RowLabel { text: chip.label }
         RippleButton {
             id: chipButton
-            implicitHeight: 30
+            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+            Layout.maximumWidth: root.stackControls ? chip.width : Math.floor(chip.width * 0.60)
+            Layout.minimumWidth: 36
+            implicitHeight: Math.max(34, chipContent.implicitHeight + 12)
             leftPadding: 10
-            rightPadding: chip.available ? 7 : 10
-            buttonRadius: 15
+            rightPadding: 10
+            buttonRadius: Appearance.rounding.full
             pointingHandCursor: chip.available
+            activeFocusOnTab: chip.available
             rippleEnabled: chip.available
+            Accessible.name: chip.label
             colBackground: root.controlTint
             colBackgroundHover: chip.available ? root.controlActive : root.controlTint
             colRipple: root.controlActive
-            downAction: () => {
-                if (chip.available)
-                    chip.cycled();
-            }
+            downAction: () => { if (chip.available) chip.cycled(); }
             contentItem: RowLayout {
-                spacing: 4
+                id: chipContent
+                spacing: 6
                 StyledText {
-                    id: chipValue
-                    Layout.maximumWidth: 132
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: chip.value
                     font.pixelSize: Appearance.font.pixelSize.small
                     font.weight: Font.Medium
                     color: root.onTint
-                    elide: Text.ElideRight
-                    maximumLineCount: 1
-                    HoverHandler { id: valueHover }
-                    StyledToolTip {
-                        extraVisibleCondition: false
-                        alternativeVisibleCondition: valueHover.hovered && chipValue.truncated
-                        text: chip.value
-                    }
+                    wrapMode: Text.Wrap
                 }
                 MaterialSymbol {
                     visible: chip.available
                     text: "swap_horiz"
-                    iconSize: 14
+                    iconSize: 16
                     color: root.onTint
                 }
             }
         }
     }
-    component DisplayReadout: RowLayout {
+
+    component ToggleRow: ControlRow {
+        id: toggle
+        property string label: ""
+        property bool checked: false
+        property bool available: true
+        signal toggled(bool value)
+        RowLabel { text: toggle.label }
+        StyledSwitch {
+            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+            Layout.preferredHeight: 34
+            scale: 0.9
+            enabled: toggle.available
+            Accessible.name: toggle.label
+            checked: toggle.checked
+            onToggled: toggle.toggled(checked)
+        }
+    }
+
+    component DisplayReadout: ControlRow {
         id: readout
         property var output: ({})
-        implicitHeight: 30
-        Layout.minimumHeight: 30
-        Layout.maximumHeight: 56
-        Layout.fillHeight: true
-        Layout.fillWidth: true
-        spacing: 8
+        Layout.columnSpan: root.controlColumns
+        RowLabel { text: String(readout.output.name ?? "") }
         RowLabel {
-            text: String(readout.output.name ?? "")
-        }
-        StyledText {
-            Layout.alignment: Qt.AlignVCenter
             text: root.outputDetail(readout.output)
-            font.pixelSize: Appearance.font.pixelSize.small
-            color: root.onTint
-            elide: Text.ElideRight
-            maximumLineCount: 1
+            font.pixelSize: Appearance.font.pixelSize.smaller
         }
+    }
+
+    component DomainControls: GridLayout {
+        columns: root.controlColumns
+        Layout.fillWidth: true
+        Layout.alignment: Qt.AlignTop
+        columnSpacing: 20
+        rowSpacing: 8
     }
     ColumnLayout {
         id: cardBody
-        anchors.fill: parent
-        anchors.margins: 14
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: root.cardPadding
         spacing: 0
         RowLayout {
             id: header
@@ -325,14 +342,14 @@ DashboardCard {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: 2
-                DashboardCardLabel {
+                StyledText {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     text: root.title
                     font.pixelSize: Appearance.font.pixelSize.larger
                     font.weight: Font.DemiBold
                     color: root.onTint
-                    maximumLineCount: 2
+                    wrapMode: Text.Wrap
                 }
                 StyledText {
                     id: subtitleLabel
@@ -342,54 +359,7 @@ DashboardCard {
                     text: root.subtitle
                     font.pixelSize: Appearance.font.pixelSize.smaller
                     color: root.onTint
-                    elide: Text.ElideRight
-                    maximumLineCount: 1
-                    HoverHandler { id: subtitleHover }
-                    StyledToolTip {
-                        extraVisibleCondition: false
-                        alternativeVisibleCondition: subtitleHover.hovered && subtitleLabel.truncated
-                        text: root.subtitle
-                    }
-                }
-            }
-            RippleButton {
-                implicitWidth: 30
-                implicitHeight: 30
-                buttonRadius: 15
-                visible: root.dirty
-                enabled: !PlasmaSettings.busy && !root.displayLocked
-                colBackground: root.controlTint
-                colBackgroundHover: root.controlActive
-                colRipple: root.controlActive
-                downAction: () => PlasmaSettings.resetDraft(root.domain)
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: "restart_alt"
-                    iconSize: 18
-                    color: root.onTint
-                }
-                StyledToolTip {
-                    text: Translation.tr("Discard changes")
-                }
-            }
-            RippleButton {
-                implicitWidth: 30
-                implicitHeight: 30
-                buttonRadius: 15
-                visible: root.dirty || root.errorText.length > 0
-                enabled: root.dirty && !PlasmaSettings.busy && !root.displayLocked
-                colBackground: Appearance.colors.colPrimary
-                colBackgroundHover: Appearance.colors.colPrimaryHover
-                colRipple: Appearance.colors.colPrimaryActive
-                downAction: () => PlasmaSettings.apply(root.domain)
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: root.errorText.length > 0 ? "error" : "check"
-                    iconSize: 18
-                    color: Appearance.colors.colOnPrimary
-                }
-                StyledToolTip {
-                    text: root.errorText.length > 0 ? root.errorText : Translation.tr("Apply changes")
+                    wrapMode: Text.Wrap
                 }
             }
             RippleButton {
@@ -414,38 +384,74 @@ DashboardCard {
         ColumnLayout {
             id: rows
             Layout.fillWidth: true
-            Layout.fillHeight: true
             Layout.topMargin: 12
             Layout.bottomMargin: 10
             spacing: 6
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 6
+            DomainControls {
                 visible: root.domain === "desktops"
-                Stepper {
-                    label: Translation.tr("Desktops")
-                    value: root.draft.count ?? 1
-                    minimum: 1
-                    maximum: 32
-                    onStepped: delta => root.stepCount(delta)
-                }
-                Stepper {
-                    label: Translation.tr("Grid rows")
-                    value: root.draft.rows ?? 1
-                    minimum: 1
-                    maximum: root.draft.count ?? 1
-                    onStepped: delta => root.step("rows", delta, 1, root.draft.count ?? 1)
-                }
-                RowLabel {
-                    text: (root.snap.desktops ?? []).join(" · ")
-                    font.pixelSize: Appearance.font.pixelSize.smaller
+                GridLayout {
+                    Layout.columnSpan: root.controlColumns
+                    Layout.fillWidth: true
+                    columns: root.controlColumns
+                    columnSpacing: 24
+                    rowSpacing: 10
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        spacing: 8
+
+                        Stepper {
+                            label: Translation.tr("Desktops")
+                            value: root.draft.count ?? 1
+                            minimum: 1
+                            maximum: 32
+                            onStepped: delta => root.stepCount(delta)
+                        }
+                        Stepper {
+                            label: Translation.tr("Grid rows")
+                            value: root.draft.rows ?? 1
+                            minimum: 1
+                            maximum: root.draft.count ?? 1
+                            onStepped: delta => root.step("rows", delta, 1, root.draft.count ?? 1)
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.maximumWidth: 360
+                        Layout.alignment: Qt.AlignVCenter
+                        spacing: 6
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: Math.max(1, Math.ceil(Math.min(32, Number(root.draft.count ?? 1))
+                                / Math.max(1, Number(root.draft.rows ?? 1))))
+                            columnSpacing: columns > 12 ? 2 : 4
+                            rowSpacing: 4
+
+                            Repeater {
+                                model: Math.min(32, Math.max(1, Number(root.draft.count ?? 1)))
+                                delegate: Rectangle {
+                                    required property int index
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 20
+                                    Layout.minimumWidth: 0
+                                    radius: 5
+                                    color: index === 0 ? root.accentTint : root.controlTint
+                                    border.width: 1
+                                    border.color: Appearance.colors.colOutlineVariant
+                                }
+                            }
+                        }
+                        RowLabel {
+                            visible: text.length > 0
+                            text: (root.snap.desktops ?? []).join(" · ")
+                            font.pixelSize: Appearance.font.pixelSize.smaller
+                        }
+                    }
                 }
             }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 6
+            DomainControls {
                 visible: root.domain === "keyboard"
                 Stepper {
                     label: Translation.tr("Repeat delay")
@@ -480,10 +486,7 @@ DashboardCard {
                     }
                 }
             }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 6
+            DomainControls {
                 visible: root.domain === "cursor"
                 CycleChip {
                     label: Translation.tr("Pointer theme")
@@ -501,10 +504,7 @@ DashboardCard {
                     onStepped: delta => root.step("size", delta, 16, 96)
                 }
             }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 6
+            DomainControls {
                 visible: root.domain === "pointer"
                 CycleChip {
                     label: Translation.tr("Device")
@@ -525,45 +525,42 @@ DashboardCard {
                     display: Number(root.draft.accel ?? 0).toFixed(2)
                     onStepped: delta => root.stepFloat("accel", delta, -1, 1)
                 }
-                CycleChip {
+                ToggleRow {
                     label: Translation.tr("Flat profile")
-                    value: root.draft.flat ? Translation.tr("On") : Translation.tr("Off")
-                    onCycled: () => root.cycle("flat", [false, true])
+                    checked: !!root.draft.flat
+                    onToggled: value => PlasmaSettings.setDraft(root.domain, "flat", value)
                 }
-                CycleChip {
+                ToggleRow {
                     label: Translation.tr("Natural scroll")
-                    value: root.draft.naturalScroll ? Translation.tr("On") : Translation.tr("Off")
-                    onCycled: () => root.cycle("naturalScroll", [false, true])
+                    checked: !!root.draft.naturalScroll
+                    onToggled: value => PlasmaSettings.setDraft(root.domain, "naturalScroll", value)
                 }
-                CycleChip {
+                ToggleRow {
                     label: Translation.tr("Left handed")
-                    value: root.draft.leftHanded ? Translation.tr("On") : Translation.tr("Off")
-                    onCycled: () => root.cycle("leftHanded", [false, true])
+                    checked: !!root.draft.leftHanded
+                    onToggled: value => PlasmaSettings.setDraft(root.domain, "leftHanded", value)
                 }
-                CycleChip {
+                ToggleRow {
                     label: Translation.tr("Tap to click")
-                    value: root.draft.tapToClick ? Translation.tr("On") : Translation.tr("Off")
+                    checked: !!root.draft.tapToClick
                     visible: root.isTouchpad
                     available: root.isTouchpad
-                    onCycled: () => root.cycle("tapToClick", [false, true])
+                    onToggled: value => PlasmaSettings.setDraft(root.domain, "tapToClick", value)
                 }
-                CycleChip {
+                ToggleRow {
                     label: Translation.tr("Disable while typing")
-                    value: root.draft.disableWhileTyping ? Translation.tr("On") : Translation.tr("Off")
+                    checked: !!root.draft.disableWhileTyping
                     visible: root.isTouchpad
                     available: root.isTouchpad
-                    onCycled: () => root.cycle("disableWhileTyping", [false, true])
+                    onToggled: value => PlasmaSettings.setDraft(root.domain, "disableWhileTyping", value)
                 }
             }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 6
+            DomainControls {
                 visible: root.domain === "effects"
-                CycleChip {
+                ToggleRow {
                     label: Translation.tr("Blur")
-                    value: root.draft.blur ? Translation.tr("On") : Translation.tr("Off")
-                    onCycled: () => root.cycle("blur", [false, true])
+                    checked: !!root.draft.blur
+                    onToggled: value => PlasmaSettings.setDraft(root.domain, "blur", value)
                 }
                 Stepper {
                     label: Translation.tr("Animation speed")
@@ -580,16 +577,13 @@ DashboardCard {
                     onCycled: () => root.cycle("borderSize", root.borderSizes)
                 }
             }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 6
+            DomainControls {
                 visible: root.domain === "nightLight"
-                CycleChip {
+                ToggleRow {
                     label: Translation.tr("Night Light")
-                    value: root.draft.active ? Translation.tr("On") : Translation.tr("Off")
+                    checked: !!root.draft.active
                     available: root.snap.available !== false
-                    onCycled: () => root.cycle("active", [false, true])
+                    onToggled: value => PlasmaSettings.setDraft(root.domain, "active", value)
                 }
                 CycleChip {
                     label: Translation.tr("Schedule")
@@ -618,26 +612,24 @@ DashboardCard {
                     onStepped: delta => root.step("dayTemperature", delta, 1000, 6500)
                 }
                 RowLabel {
+                    Layout.columnSpan: root.controlColumns
                     text: root.snap.running
                         ? Translation.tr("Running at %1 K").arg(root.snap.currentTemperature ?? 0)
                         : Translation.tr("Not running")
                     font.pixelSize: Appearance.font.pixelSize.smaller
                 }
             }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 6
+            DomainControls {
                 visible: root.domain === "idleLock"
-                CycleChip {
+                ToggleRow {
                     label: Translation.tr("Autolock")
-                    value: root.draft.autolock ? Translation.tr("On") : Translation.tr("Off")
-                    onCycled: () => root.cycle("autolock", [true, false])
+                    checked: !!root.draft.autolock
+                    onToggled: value => PlasmaSettings.setDraft(root.domain, "autolock", value)
                 }
-                CycleChip {
+                ToggleRow {
                     label: Translation.tr("Lock on resume")
-                    value: root.draft.lockOnResume ? Translation.tr("On") : Translation.tr("Off")
-                    onCycled: () => root.cycle("lockOnResume", [true, false])
+                    checked: !!root.draft.lockOnResume
+                    onToggled: value => PlasmaSettings.setDraft(root.domain, "lockOnResume", value)
                 }
                 Stepper {
                     label: Translation.tr("Lock after")
@@ -648,10 +640,7 @@ DashboardCard {
                     onStepped: delta => root.step("timeoutMinutes", delta, 0, 120)
                 }
             }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 6
+            DomainControls {
                 visible: root.domain === "power"
                 CycleChip {
                     label: Translation.tr("Power profile")
@@ -676,26 +665,29 @@ DashboardCard {
                     onStepped: delta => root.step("acSuspendMinutes", delta, 0, 240)
                 }
                 RowLabel {
+                    Layout.columnSpan: root.controlColumns
                     text: Translation.tr("Power source: %1").arg(String(root.snap.powerState ?? "AC"))
                     font.pixelSize: Appearance.font.pixelSize.smaller
                 }
             }
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 6
+            DomainControls {
                 visible: root.domain === "displays"
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: 48
+                    Layout.columnSpan: root.controlColumns
+                    implicitHeight: confirmBody.implicitHeight + 20
                     radius: Appearance.rounding.small
                     color: Appearance.colors.colErrorContainer
                     visible: root.displayLocked
-                    RowLayout {
+                    GridLayout {
+                        id: confirmBody
                         anchors.fill: parent
                         anchors.margins: 10
-                        spacing: 6
+                        columns: root.width < 440 ? 2 : 4
+                        columnSpacing: 6
+                        rowSpacing: 6
                         MaterialSymbol {
+                            Layout.alignment: Qt.AlignVCenter
                             text: "timer"
                             iconSize: 16
                             color: Appearance.colors.colOnErrorContainer
@@ -707,8 +699,7 @@ DashboardCard {
                             font.pixelSize: Appearance.font.pixelSize.small
                             font.weight: Font.Medium
                             color: Appearance.colors.colOnErrorContainer
-                            elide: Text.ElideRight
-                            maximumLineCount: 1
+                            wrapMode: Text.Wrap
                         }
                         RippleButton {
                             implicitWidth: 60
@@ -788,6 +779,7 @@ DashboardCard {
                     onCycled: () => root.cycle("scale", root.displayScales)
                 }
                 RowLabel {
+                    Layout.columnSpan: root.controlColumns
                     visible: !root.displayLocked && root.displayOutputs.length === 0
                     text: Translation.tr("No outputs detected")
                     font.pixelSize: Appearance.font.pixelSize.smaller
@@ -801,10 +793,12 @@ DashboardCard {
                 }
             }
         }
-        RowLayout {
+        GridLayout {
             id: footer
+            columns: root.stackControls ? 2 : 3
             Layout.fillWidth: true
-            spacing: 6
+            columnSpacing: 6
+            rowSpacing: 6
             readonly property bool showError: root.errorText.length > 0 || (!PlasmaSettings.loaded && PlasmaSettings.lastError.length > 0)
             MaterialSymbol {
                 Layout.alignment: Qt.AlignVCenter
@@ -821,8 +815,53 @@ DashboardCard {
                     : Translation.tr("Matches Plasma")
                 color: footer.showError ? Appearance.colors.colError : root.onTint
                 font.pixelSize: Appearance.font.pixelSize.smaller
-                elide: Text.ElideRight
-                maximumLineCount: 1
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.columnSpan: root.stackControls ? 2 : 1
+                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                spacing: 6
+                visible: root.dirty || root.errorText.length > 0
+                RippleButton {
+                    implicitWidth: 30
+                    implicitHeight: 30
+                    buttonRadius: 15
+                    visible: root.dirty
+                    enabled: !PlasmaSettings.busy && !root.displayLocked
+                    colBackground: root.controlTint
+                    colBackgroundHover: root.controlActive
+                    colRipple: root.controlActive
+                    downAction: () => PlasmaSettings.resetDraft(root.domain)
+                    contentItem: MaterialSymbol {
+                        anchors.centerIn: parent
+                        text: "restart_alt"
+                        iconSize: 18
+                        color: root.onTint
+                    }
+                    StyledToolTip {
+                        text: Translation.tr("Discard changes")
+                    }
+                }
+                RippleButton {
+                    implicitWidth: 30
+                    implicitHeight: 30
+                    buttonRadius: 15
+                    visible: root.dirty || root.errorText.length > 0
+                    enabled: root.dirty && !PlasmaSettings.busy && !root.displayLocked
+                    colBackground: Appearance.colors.colPrimary
+                    colBackgroundHover: Appearance.colors.colPrimaryHover
+                    colRipple: Appearance.colors.colPrimaryActive
+                    downAction: () => PlasmaSettings.apply(root.domain)
+                    contentItem: MaterialSymbol {
+                        anchors.centerIn: parent
+                        text: root.errorText.length > 0 ? "error" : "check"
+                        iconSize: 18
+                        color: Appearance.colors.colOnPrimary
+                    }
+                    StyledToolTip {
+                        text: root.errorText.length > 0 ? root.errorText : Translation.tr("Apply changes")
+                    }
+                }
             }
         }
     }
