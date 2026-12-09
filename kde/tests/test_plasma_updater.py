@@ -18,7 +18,7 @@ def git(cwd, *args):
 
 class UpdaterTests(InstallerTestCase):
     def setUp(self):
-        self.sandbox = self.make_sandbox(with_optional=False)
+        self.sandbox = self.make_sandbox(with_optional=True)
         upstream = self.sandbox.base / "upstream"
         upstream.mkdir()
         for name in ("bin", "bridge-rs", "kwin", "systemd", "installer"):
@@ -36,7 +36,7 @@ class UpdaterTests(InstallerTestCase):
         subprocess.run(["git", "clone", "--quiet", self.remote, str(self.source)], check=True)
         self.env = replace(self.sandbox.env, root=str(self.source))
         self.link = Path(self.env.config_home) / "quickshell" / "end4-pC"
-        backend.execute_plan(self.env, backend.build_plan(self.env, build_rust=False))
+        self.base_install = backend.execute_plan(self.env, backend.build_plan(self.env, build_rust=False))
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(updater, "UPSTREAM", self.remote).start()
 
@@ -47,6 +47,145 @@ class UpdaterTests(InstallerTestCase):
             stream.write("\n# v2\n")
         git(self.remote, "commit", "-am", "v2")
         return helper
+
+    def migrate(self, *, matching_link=False, mixed=False):
+        """Start a real install with matching manual files and no ownership history."""
+        self.assertTrue(backend.rollback_backup(self.env, self.base_install.backup_id).ok)
+        plan = backend.build_plan(self.env, build_rust=False)
+        for step in plan:
+            path = Path(step.target)
+            if mixed and path.name in {"end4-session", "end4-kwin-bridge", "metadata.json"}:
+                continue  # these three and the activation link are installer-created
+            if step.kind in {"copy_file", "write_file"}:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(backend._desired_bytes(step))
+                path.chmod(step.mode)
+            elif step.kind == "symlink" and matching_link:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(step.source)
+        result = backend.execute_plan(self.env, plan)
+        manifest = backend.load_manifest(self.env, result.backup_id)
+        # v0.1.0 compared content AND mode, but only persisted the hash.
+        for entry in manifest["entries"]:
+            if entry["action"] == "unchanged":
+                entry.pop("installed_mode", None)
+                entry.pop("result_state", None)
+        backend._save_manifest(self.env, manifest)
+        return manifest
+
+    def test_legacy_update_preserves_manual_files_on_rollback_and_uninstall(self):
+        manifest = self.migrate(matching_link=True)
+        helper = self.advance()
+        path = Path(self.env.bin_dir) / helper.name
+        original = path.read_bytes()
+        untouched = Path(self.env.bin_dir) / backend.BIN_SCRIPTS[1]
+        self.assertFalse(any(
+            step.target in {str(path), str(untouched), str(self.link)}
+            for step in backend.plan_uninstall(self.env)))
+        self.assertTrue(any(e["target"] == str(path) and e["action"] == "unchanged"
+                            for e in manifest["entries"]))
+        candidate = updater.stage(self.env)
+        result = updater.apply(self.env, candidate)
+        self.assertEqual(path.read_bytes(), helper.read_bytes())
+        self.assertTrue(backend.rollback_backup(self.env, result.backup_id).ok)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.link.resolve(), self.source / "shell")
+        updater.apply(self.env, candidate)
+        backend.execute_plan(self.env, backend.plan_uninstall(self.env))
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(path.stat().st_mode & 0o7777, 0o755)
+        self.assertTrue(untouched.is_file())
+        self.assertEqual(self.link.resolve(), self.source / "shell")
+
+    def test_legacy_old_updater_can_use_new_candidate_backend(self):
+        manifest = self.migrate(mixed=True)
+        targets = [e for e in manifest["entries"] if e["kind"] in {"copy_file", "write_file", "symlink"}]
+        self.assertEqual((sum(e["action"] == "unchanged" for e in targets), len(targets)), (11, 15))
+        self.advance()
+        candidate = updater.stage(self.env)
+        # Mirror v0.1.0: its own activation link lookup considered only
+        # created/replaced; all other lookups execute in the staged backend.
+        def old_owned(env, path, b=backend):
+            b._verify_confined(env, path)
+            if b is backend:
+                entry = next((e for e in targets if e["target"] == path
+                              and e["action"] in {"created", "replaced"}), {})
+            else:
+                entry = b._prior_managed_entry(env, path, "")
+            return bool(entry) and b._target_matches_installed(path, entry)
+
+        with mock.patch.object(updater, "_owned", side_effect=old_owned):
+            updater.apply(self.env, candidate)
+        self.assertEqual((self.link / "shell.qml").read_text(), "// v2\n")
+
+    def test_legacy_modified_untracked_and_unverified_files_still_block_update(self):
+        manifest = self.migrate()
+        self.advance()
+        candidate = updater.stage(self.env)
+        path = Path(self.env.bin_dir) / backend.BIN_SCRIPTS[0]
+        original = path.read_bytes()
+        entry = next(e for e in manifest["entries"] if e.get("target") == str(path))
+
+        def refused():
+            with self.assertRaisesRegex(updater.UpdateError, "modified or unmanaged"):
+                updater.apply(self.env, candidate)
+            self.assertEqual(self.link.resolve(), self.source / "shell")
+
+        path.chmod(0o700)
+        refused()
+        path.chmod(0o755)
+        path.write_bytes(original + b"# local edit")
+        refused()
+        path.unlink()
+        path.symlink_to(self.source / "kde" / "bin" / path.name)
+        refused()
+        path.unlink()
+        path.write_bytes(original)
+        path.chmod(0o755)
+        saved = entry.pop("installed_sha256")
+        backend._save_manifest(self.env, manifest)
+        refused()
+        entry["installed_sha256"] = saved
+        manifest["entries"].remove(entry)
+        backend._save_manifest(self.env, manifest)
+        refused()
+
+    def test_legacy_unknown_mode_path_is_not_inferred_from_its_basename(self):
+        manifest = self.migrate()
+        path = Path(self.env.bin_dir) / backend.BIN_SCRIPTS[0]
+        lookalike = Path(self.env.config_home) / path.name
+        shutil.copy2(path, lookalike)
+        entry = next(e for e in manifest["entries"] if e.get("target") == str(path))
+        manifest["entries"].append({**entry, "target": str(lookalike)})
+        backend._save_manifest(self.env, manifest)
+        self.assertFalse(updater._owned(self.env, str(lookalike)))
+        self.assertTrue(updater._owned(self.env, str(path)))
+
+    def test_new_unchanged_receipt_records_mode_and_is_not_owned_for_uninstall(self):
+        self.migrate()
+        path = str(Path(self.env.bin_dir) / backend.BIN_SCRIPTS[0])
+        result = backend.execute_plan(self.env, backend.build_plan(self.env, build_rust=False))
+        latest = backend.load_manifest(self.env, result.backup_id)
+        entry = next(e for e in latest["entries"] if e.get("target") == path)
+        self.assertEqual((entry["action"], entry["installed_mode"]), ("unchanged", 0o755))
+        self.assertFalse(any(s.target == path for s in backend.plan_uninstall(self.env)))
+        entry["installed_mode"] = 0o700
+        backend._save_manifest(self.env, latest)
+        self.assertFalse(updater._owned(self.env, path))  # never fall back to stale evidence
+
+    def test_legacy_evidence_cannot_cross_uninstall_or_rollback(self):
+        manifest = self.migrate(matching_link=True)
+        path = str(Path(self.env.bin_dir) / backend.BIN_SCRIPTS[0])
+        self.assertTrue(updater._owned(self.env, path))
+        for changes in ({"rolled_back": True}, {"completed": False}, {"mode": "uninstall"}):
+            with self.subTest(changes=changes):
+                backend._save_manifest(self.env, {**manifest, **changes})
+                self.assertFalse(updater._owned(self.env, path))
+        backend._save_manifest(self.env, manifest)
+        self.link.unlink()
+        self.link.symlink_to(self.remote)
+        with self.assertRaisesRegex(updater.UpdateError, "installer-managed"):
+            updater.stage(self.env)
 
     def test_staged_update_preserves_old_source_and_can_roll_back(self):
         helper = self.advance()

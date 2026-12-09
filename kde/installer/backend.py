@@ -2368,28 +2368,76 @@ def _validated_backup_file(env: InstallEnv, path) -> str:
     return absolute
 
 
-def _prior_managed_entry(env: InstallEnv, target: str, current_id: str) -> dict:
-    """Newest completed entry that previously managed ``target`` (excluding ``current_id``)."""
-
+def _prior_artifacts(env: InstallEnv, target: str, current_id: str = ""):
+    """Install records for this exact path, newest first within this lifecycle."""
     for backup_id in list_backups(env):
         if backup_id == current_id:
             continue
         manifest = load_manifest(env, backup_id)
-        if not manifest or not manifest.get("completed") or manifest.get("rolled_back"):
+        if not manifest or manifest.get("completed") is not True or manifest.get("rolled_back"):
             continue
         if manifest.get("mode") == "uninstall":
             break
+        if manifest.get("mode") != "install":
+            continue
         for entry in reversed(_manifest_entries(manifest)):
-            if entry.get("target") != target:
-                continue
-            if entry.get("action") not in {"created", "replaced"}:
-                continue
-            if entry.get("kind") not in {"write_file", "copy_file", "symlink"}:
-                continue
-            result = dict(entry)
-            result["_backup_id"] = backup_id
-            return result
-    return {}
+            if (entry.get("target") == target
+                    and entry.get("kind") in {"write_file", "copy_file", "symlink"}
+                    and entry.get("action") in {"created", "replaced", "unchanged"}):
+                yield dict(entry, _backup_id=backup_id)
+
+
+def _legacy_verified_mode(env: InstallEnv, target: str) -> int | None:
+    """Modes actually checked (but not persisted) by the v0.1.0 user installer.
+
+    Deliberately closed list. Do not infer a missing mode from the current
+    filesystem, a candidate's desired mode, or the basename alone.
+    """
+    if target in {os.path.join(env.bin_dir, name) for name in (
+            "hyprctl", "end4-color-pick", "end4-plasma-settings", "end4-window-capture",
+            "end4-screenshot-capture", "end4-screenshot-action", "end4-session", "end4-kwin-bridge")}:
+        return 0o755
+    if target in {
+        os.path.join(env.data_home, "kwin/scripts/end4-pc-bridge", rel)
+        for rel in ("metadata.json", "contents/code/main.js")
+    } | {
+        os.path.join(env.config_home, rel) for rel in (
+            "systemd/user/end4-kwin-bridge.service", "systemd/user/end4-clipboard-watch.service",
+            r"systemd/user/app-end4\x2dpC@autostart.service.d/killmode.conf", "autostart/end4-pC.desktop")
+    }:
+        return 0o644
+    return None
+
+
+def _prior_update_entry(env: InstallEnv, target: str) -> dict:
+    """Evidence to update, not authority to delete a pre-existing artifact."""
+    record = next(_prior_artifacts(env, target), {})
+    if not record:
+        return {}
+    state = record.get("result_state")
+    if record["kind"] == "symlink":
+        return record if state in (None, "symlink") and _coerce_link(record.get("installed_link")) else {}
+    if state not in (None, "file") or record.get("installed_link") or not _coerce_sha(record.get("installed_sha256")):
+        return {}
+    if "installed_mode" not in record and record["action"] == "unchanged":
+        if record.get("note") != "content and mode already match":
+            return {}
+        record["installed_mode"] = _legacy_verified_mode(env, target)
+    mode = record.get("installed_mode")
+    if type(mode) is not int or not 0 <= mode <= 0o7777:
+        return {}
+    return record
+
+
+def _prior_managed_entry(env: InstallEnv, target: str, current_id: str) -> dict:
+    # A v0.1.0 updater calls the staged backend with an empty transaction ID
+    # for its _owned() admission check. Keep that first upgrade working.
+    if not current_id:
+        return _prior_update_entry(env, target)
+    # Only actual writes establish provenance for uninstall. An unchanged
+    # record's origin="absent" is a placeholder, not permission to delete.
+    return next((entry for entry in _prior_artifacts(env, target, current_id)
+                 if entry["action"] in {"created", "replaced"}), {})
 
 
 def _target_matches_installed(target: str, entry: dict) -> bool:
@@ -2550,7 +2598,7 @@ def _prepare_step(
     else:
         desired = _desired_bytes(step)
         if _file_matches(target, desired, step.mode):
-            entry.update(action="unchanged", installed_sha256=_sha256_bytes(desired))
+            entry.update(action="unchanged", installed_sha256=_sha256_bytes(desired), installed_mode=step.mode)
             return entry
 
     entry["created_dirs"] = _planned_dirs(target)

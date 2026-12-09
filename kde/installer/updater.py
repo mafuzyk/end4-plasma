@@ -42,7 +42,7 @@ def _git(cwd: Path, *args: str) -> str:
 
 def _owned(env, path: str, b=backend) -> bool:
     b._verify_confined(env, path)
-    entry = b._prior_managed_entry(env, path, "")
+    entry = b._prior_update_entry(env, path)
     return bool(entry) and b._target_matches_installed(path, entry)
 
 
