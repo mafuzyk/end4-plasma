@@ -281,6 +281,15 @@ Item {
                         Layout.alignment: Qt.AlignVCenter
                         Layout.leftMargin: -2
 
+                        layer.enabled: root.displayedArtFilePath !== ""
+                        layer.effect: OpacityMask {
+                            maskSource: Rectangle {
+                                width: materialArtRect.width
+                                height: materialArtRect.height
+                                radius: materialArtRect.radius
+                            }
+                        }
+
                         StyledImage {
                             anchors.fill: parent
                             source: root.displayedArtFilePath
