@@ -10,9 +10,16 @@ Run the [end4-pC](https://github.com/pctrade/end4-pC) desktop in a KDE Plasma 6 
 
 ## Desktop preview
 
+![end4-plasma desktop with a terminal reporting KDE Plasma and KWin (Wayland)](.github/assets/screenshots/plasma-kwin-terminal.webp)
+
+The terminal shows KDE Plasma and KWin (Wayland) running alongside the end4 desktop. The wallpaper is from a personal preset and isn't bundled.
+
+<details>
+<summary>Desktop widgets without open windows</summary>
+
 ![Plasma desktop with the end4 bar, dock, and Material widgets](.github/assets/screenshots/material-desktop.webp)
 
-A customized end4-plasma desktop. The wallpaper shown is from a personal preset, not a wallpaper included with the install.
+</details>
 
 <details>
 <summary>Optional SDDM theme preview</summary>
