@@ -1,19 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="banner-title banner-desc">
-  <title id="banner-title">end4-plasma</title>
-  <desc id="banner-desc">Quickshell shell for KDE Plasma 6 and KWin</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="title description">
+  <title id="title">end4-plasma</title>
+  <desc id="description">The end4 desktop for KWin on Wayland. A stack of illustrated desktops uses the shell's plum and rose palette.</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#141313"/>
-      <stop offset="1" stop-color="#201f20"/>
+    <linearGradient id="paper" x2="1" y2=".65">
+      <stop stop-color="#18151e"/><stop offset="1" stop-color="#302335"/>
     </linearGradient>
+    <linearGradient id="wall" x2=".92" y2="1">
+      <stop stop-color="#e4b9c7"/><stop offset=".52" stop-color="#c7a9d8"/><stop offset="1" stop-color="#8b82b4"/>
+    </linearGradient>
+    <clipPath id="surface"><rect x="836" y="71" width="350" height="200" rx="17"/></clipPath>
   </defs>
-  <rect width="1280" height="320" rx="24" fill="url(#bg)"/>
-  <g fill="none" stroke="#cbc4cb" stroke-width="2">
-    <circle cx="1130" cy="60" r="150" stroke-opacity="0.35"/>
-    <circle cx="1130" cy="60" r="220" stroke-opacity="0.2"/>
-    <circle cx="1130" cy="60" r="290" stroke-opacity="0.1"/>
+  <rect width="1280" height="320" rx="24" fill="url(#paper)"/>
+  <!-- A four-pane mark and the platform identification. -->
+  <g transform="translate(60 56)" fill="#edc0cf">
+    <rect width="9" height="9" rx="2"/><rect x="12" width="9" height="9" rx="2"/>
+    <rect y="12" width="9" height="9" rx="2"/><rect x="12" y="12" width="9" height="9" rx="2" fill="#ab9bbf"/>
   </g>
-  <rect x="80" y="96" width="56" height="6" rx="3" fill="#cbc4cb"/>
-  <text x="80" y="184" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="76" font-weight="700" fill="#e6e1e1">end4-plasma</text>
-  <text x="80" y="238" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="30" fill="#cbc5ca">Quickshell shell for KDE Plasma 6 and KWin</text>
+  <text x="98" y="72" fill="#e0cadc" font-family="DejaVu Sans Mono, monospace" font-size="15" letter-spacing="2">QUICKSHELL / KDE PLASMA 6</text>
+  <text x="55" y="180" fill="#fff3ee" font-family="DejaVu Sans, sans-serif" font-size="88" font-weight="700" letter-spacing="-5">end4-plasma</text>
+  <text x="62" y="227" fill="#ddcbdc" font-family="DejaVu Sans, sans-serif" font-size="26">The end4 desktop for KWin on Wayland.</text>
+  <g transform="translate(62 262)">
+    <rect width="51" height="5" rx="2.5" fill="#e7b7c9"/>
+    <rect x="58" width="24" height="5" rx="2.5" fill="#bba5ce"/>
+    <rect x="89" width="11" height="5" rx="2.5" fill="#817798"/>
+  </g>
+  <!-- An illustration of shell surfaces. No captures, fonts, or images are embedded. -->
+  <g transform="rotate(-5 1015 160)" stroke-linejoin="round">
+    <rect x="880" y="38" width="350" height="200" rx="19" fill="#514054" stroke="#95758a" stroke-width="2"/>
+    <rect x="859" y="54" width="350" height="200" rx="19" fill="#85647e" stroke="#c29eb1" stroke-width="2"/>
+    <rect x="833" y="68" width="356" height="206" rx="20" fill="#2a2331" stroke="#f3dee4" stroke-width="2"/>
+    <g clip-path="url(#surface)">
+      <rect x="836" y="71" width="350" height="200" fill="url(#wall)"/>
+      <path d="M825 266 C890 260 938 231 968 196 S1044 102 1110 132 S1200 140 1210 121 V294 H825Z" fill="#b393b6"/>
+      <path d="M825 277 C901 276 958 251 1003 203 S1073 152 1125 166 S1183 167 1210 146 V294 H825Z" fill="#8a729a"/>
+      <path d="M825 289 C923 283 966 264 1024 218 S1118 222 1210 173 V294 H825Z" fill="#665976"/>
+      <rect x="849" y="83" width="67" height="13" rx="6.5" fill="#382a40"/>
+      <circle cx="858" cy="89.5" r="2.6" fill="#f4d9e0"/>
+      <rect x="866" y="87.5" width="17" height="4" rx="2" fill="#e1cada"/>
+      <circle cx="890" cy="89.5" r="2" fill="#ab94ac"/>
+      <rect x="985" y="83" width="54" height="13" rx="6.5" fill="#382a40"/>
+      <g fill="#a48ba6"><circle cx="997" cy="89.5" r="2"/><circle cx="1027" cy="89.5" r="2"/></g>
+      <rect x="1004" y="87" width="16" height="5" rx="2.5" fill="#f3d0dc"/>
+      <rect x="1130" y="83" width="43" height="13" rx="6.5" fill="#382a40"/>
+      <path d="M1139 91v-3m4 3v-5m4 5v-7" fill="none" stroke="#e1cada" stroke-width="1.5"/>
+      <rect x="1154" y="87.5" width="12" height="4" rx="2" fill="#e1cada"/>
+      <rect x="979" y="247" width="65" height="15" rx="7.5" fill="#332b3c"/>
+      <rect x="987" y="250.5" width="8" height="8" rx="2" fill="#edc7cc"/>
+      <circle cx="1004" cy="254.5" r="4" fill="#ccb6df"/>
+      <path d="m1014 257 4-7 4 7z" fill="#a9c1cf"/>
+      <rect x="1028" y="250.5" width="8" height="8" rx="4" fill="#edcfaa"/>
+    </g>
+  </g>
 </svg>

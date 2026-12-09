@@ -10,3 +10,9 @@ Copyright 2026 Google LLC. See [Apache-2.0](shell/assets/fonts/LICENSE-MaterialS
 and [Google's Material Symbols documentation](https://developers.google.com/fonts/docs/material_symbols).
 The bundled handwriting fonts have their own
 [license notices](shell/assets/fonts/handwriting/LICENSES.txt).
+
+The desktop capture in the README was provided by the maintainer. The
+third-party wallpaper visible in that capture is shown only to illustrate
+a customized desktop; it is not shipped as a wallpaper or covered by the
+project license. The SDDM preview uses the bundled dark background and
+fictional test data.

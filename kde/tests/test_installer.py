@@ -33,6 +33,12 @@ REQUIRED_STUBS = ("qs", "kwin_wayland", "python3", "qdbus6", "kscreen-doctor")
 OPTIONAL_STUBS = ("cliphist", "wl-paste", "matugen", "wl-copy")
 EXTRA_STUBS = ("systemctl", "kwriteconfig6", "pacman", "pkexec")
 DRY_RUN_NOISE = ("ReferenceError",)
+HAS_RELEASE_PIN = (ROOT / "kde/bridge-rs/release-binary.json").is_file()
+
+
+def expected_rust_package():
+    """Pinned checkouts install the verified ELF; source checkouts need Rust."""
+    return () if HAS_RELEASE_PIN else ("rust",)
 
 
 def _write_executable(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> None:
@@ -158,8 +164,9 @@ class PackageProvisioningTests(InstallerTestCase):
         sandbox = self.make_sandbox(with_optional=False)
         report = backend.preflight(sandbox.env)
         self.assertTrue(report.arch)
-        for package in ("rust", "cliphist", "wl-clipboard", "cava", "matugen"):
+        for package in (*expected_rust_package(), "cliphist", "wl-clipboard", "cava", "matugen"):
             self.assertIn(package, report.missing_packages)
+        self.assertEqual("rust" in report.missing_packages, not HAS_RELEASE_PIN)
         self.assertIn("missing Arch packages", "\n".join(report.issues))
 
     def test_preflight_os_release_symlink_to_usr_lib(self):
@@ -236,8 +243,9 @@ class PackageProvisioningTests(InstallerTestCase):
         env = self._os_release_env(sandbox, self.ARCH_FIXTURES["cachyos"])
         report = backend.preflight(env)
         self.assertTrue(report.arch)
-        for package in ("rust", "cliphist", "wl-clipboard", "cava", "matugen"):
+        for package in (*expected_rust_package(), "cliphist", "wl-clipboard", "cava", "matugen"):
             self.assertIn(package, report.missing_packages)
+        self.assertEqual("rust" in report.missing_packages, not HAS_RELEASE_PIN)
         self.assertIn("missing Arch packages", "\n".join(report.issues))
 
     def test_install_missing_packages_on_derivative_uses_fixed_argv(self):
@@ -337,7 +345,7 @@ class PackageProvisioningTests(InstallerTestCase):
         with mock.patch("subprocess.run", return_value=completed) as run:
             result = backend.install_missing_packages(sandbox.env)
         self.assertTrue(result.ok)
-        self.assertIn("rust", result.packages)
+        self.assertEqual("rust" in result.packages, not HAS_RELEASE_PIN)
         argv = run.call_args[0][0]
         self.assertTrue(argv[0].endswith("/pkexec"), argv)
         self.assertTrue(argv[1].endswith("/pacman"), argv)
@@ -473,7 +481,9 @@ class PlanTests(InstallerTestCase):
         with_rust_plan = backend.build_plan(sandbox.env, build_rust=True)
         self.assertNotIn("cargo", {step.tool for step in with_rust_plan})
         rust_sandbox = self.make_sandbox(with_cargo=True)
-        rust_plan = backend.build_plan(rust_sandbox.env, build_rust=True)
+        # This assertion covers the development checkout, not the release path.
+        with mock.patch.object(backend, "release_bridge", return_value=None):
+            rust_plan = backend.build_plan(rust_sandbox.env, build_rust=True)
         self.assertIn("cargo", {step.tool for step in rust_plan})
         bridge_steps = [s for s in rust_plan if s.target.endswith("/end4-kwin-bridge")]
         self.assertEqual(len(bridge_steps), 1)
@@ -1667,7 +1677,7 @@ class RustRollbackTests(InstallerTestCase):
             sandbox.bin / "cargo",
             "#!/bin/sh\necho 'error: broken toolchain' >&2\nexit 101\n",
         )
-        plan = backend.build_plan(sandbox.env, build_rust=True)
+        plan = backend.build_plan(sandbox.env, build_from_source=True)
         with self.assertRaises(backend.ExecutionError) as caught:
             backend.execute_plan(sandbox.env, plan, run_commands=True)
         error = caught.exception
@@ -2147,8 +2157,9 @@ class CliTests(InstallerTestCase):
         self.assertEqual(payload["action"], "install-packages")
         self.assertTrue(payload["ok"])
         self.assertFalse(payload["cancelled"])
-        for package in ("rust", "cliphist", "wl-clipboard", "cava", "matugen"):
+        for package in (*expected_rust_package(), "cliphist", "wl-clipboard", "cava", "matugen"):
             self.assertIn(package, payload["packages"])
+        self.assertEqual("rust" in payload["packages"], not HAS_RELEASE_PIN)
 
     def test_install_packages_json_cancel_exit_preflight(self):
         sandbox = self.make_sandbox(with_optional=False)
@@ -2346,7 +2357,7 @@ class GuiTests(InstallerTestCase):
         )
         self.assertNotIn("traceback", payload)
         self.assertTrue(payload["arch"], payload)
-        self.assertEqual(payload["missing_packages"], ["rust", "cava"], payload)
+        self.assertEqual(payload["missing_packages"], [*expected_rust_package(), "cava"], payload)
         self.assertTrue(payload["packages_button_visible"], payload)
         self.assertFalse((Path(sandbox.env.state_home) / "end4-installer").exists())
 

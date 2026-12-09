@@ -1,148 +1,117 @@
 <p align="center">
-  <img src=".github/assets/banner.svg" alt="end4-plasma: Quickshell for KDE Plasma 6 and KWin" width="100%">
+  <img src=".github/assets/banner.svg" alt="end4-plasma: the end4 desktop for KWin on Wayland" width="100%">
 </p>
 
 # end4-plasma
 
-The [end4-pC](https://github.com/pctrade/end4-pC) desktop, brought to KDE
-Plasma 6 on Wayland. You get the end4 bar, dock, overview and widgets while
-KWin keeps managing your windows and displays.
+Run the [end4-pC](https://github.com/pctrade/end4-pC) desktop in a KDE Plasma 6 Wayland session. Quickshell draws the bar, dock, overview, and widgets. KWin still manages your windows, shortcuts, and displays.
 
-[Install](#installation) · [Update or roll back](#updates-and-recovery) ·
-[Shortcuts](#shortcuts) · [Contributing](CONTRIBUTING.md)
+[Desktop preview](#desktop-preview) · [Install](#installation) · [Update or roll back](#updates-and-recovery) · [Shortcuts](#shortcuts)
 
-## What changes in Plasma?
+## Desktop preview
 
-The installer starts Quickshell in your current Plasma session and stops
-`plasma-plasmashell.service`. End4 draws the panels, wallpaper and
-notifications while it's running. Uninstall brings the stock Plasma shell
-back. The default install leaves the display manager alone.
+![Plasma desktop with the end4 bar, dock, and Material widgets](.github/assets/screenshots/material-desktop.webp)
+
+A customized end4-plasma desktop. The wallpaper shown is from a personal preset, not a wallpaper included with the install.
+
+<details>
+<summary>Optional SDDM theme preview</summary>
+
+![Dark SDDM theme in the test greeter](.github/assets/screenshots/sddm-preview.webp)
+
+Preview with a test account. The standard installer does not activate the theme.
+
+</details>
 
 ## Installation
 
-Start in a **Plasma Wayland** session on an Arch-based distro. The installer
-checks for Arch or an `arch` entry in `ID_LIKE`, and for `pacman`.
-That's the installer's gate, not a claim that every Arch derivative has
-been tested.
-
-From a checkout of this repo:
+Use a **Plasma Wayland session on an Arch-based distro**. Start with a preflight check and a dry run; neither applies the install plan.
 
 ```sh
+git clone https://github.com/mafuzyk/end4-plasma.git
+cd end4-plasma
 python3 kde/bin/end4-installer --preflight
 python3 kde/bin/end4-installer --dry-run
+```
+
+If preflight lists missing packages, run `python3 kde/bin/end4-installer --install-packages`, review the system authentication prompt, then run preflight again. It checks for Quickshell, KWin, `qdbus6`, `kscreen-doctor`, and the other tools the shell needs.
+
+**What will change?** The installer stops `plasma-plasmashell.service` and starts end4 in your current session. You'll see the end4 bar in place of your Plasma panels. End4 also draws the wallpaper and notifications. An XDG autostart entry starts the shell on future logins. The normal install leaves SDDM alone; uninstalling brings the stock Plasma shell back.
+
+When the plan looks right:
+
+```sh
 python3 kde/bin/end4-installer --install
 ```
 
-Preflight checks for Quickshell, KWin, `qdbus6`, `kscreen-doctor` and
-other dependencies. If packages are missing, run
-`python3 kde/bin/end4-installer --install-packages` and review the system
-authentication prompt, then run preflight again. The dry run shows the plan
-without applying it.
+Prefer the graphical wizard? Run `python3 kde/bin/end4-installer` without flags. It requires PyQt6.
 
-A versioned release uses its prebuilt Linux x86-64 Rust bridge. It checks the
-version pin, file size and SHA-256 before changing your installation. You
-don't need Cargo for that route. If you already have the pinned file, add
-`--bridge-file PATH` to `--install` to install it offline.
+<details>
+<summary>Prebuilt bridge, source builds, and offline installs</summary>
 
-For development, use `--build-from-source` with Cargo and Rust 1.87 or later.
-An ordinary source checkout without a release pin keeps the development
-default: build Rust when Cargo is available. Use `--no-rust` to select
-the Python bridge instead; it needs `python-dbus` and `python-gobject`.
-Run the installer without flags for the graphical wizard (requires PyQt6).
-See [packaging the release bridge](kde/bridge-rs/RELEASE.md).
+Versioned releases ship a prebuilt Linux x86-64 Rust bridge. The installer checks its size and SHA-256 against the pin in the release source before it changes your installation. You don't need Cargo for this path. Already downloaded the matching binary? Add `--bridge-file PATH` to the install command.
 
-The shell is ready when your end4 bar appears. The installer adds an XDG
-autostart entry so the shell starts at future Plasma logins. The legacy
-`kde/install.sh` provides a dedicated login entry, but its changes aren't
-tracked by the transactional installer.
+For a source build, use `--build-from-source` with Cargo and Rust 1.87 or later. A development checkout without a release pin builds Rust when Cargo is available. To use the Python bridge instead, pass `--no-rust`; it needs `python-dbus` and `python-gobject`. See [packaging the release bridge](kde/bridge-rs/RELEASE.md).
+
+The legacy `kde/install.sh` provides a dedicated login entry. Its changes aren't tracked by the transactional installer above.
+
+</details>
 
 ## Updates and recovery
 
-In Plasma, **Settings → About → Update Dots** opens the updater in Kitty.
-The dashboard has the same action. From an interactive terminal you can
-also run:
+Open **Settings → About → Update Dots**, or use the same action on the dashboard. Both open the updater in Kitty. You can also run it from an interactive terminal:
 
 ```sh
 python3 shell/scripts/end4-plasma-update.py
 ```
 
-The updater works on a clean checkout installed with the transactional
-installer. It follows `main` or `master` at
-[mafuzyk/end4-plasma](https://github.com/mafuzyk/end4-plasma). It stages the
-new revision separately, shows the old and new commits, and asks before
-applying them. For a Rust install, it uses a new release's pinned binary
-without Cargo when a release pin is present. It stops if it finds changes it would overwrite. Log out
-and back in to start the new version. The updater doesn't change system
-packages or switch the display manager.
+The updater needs a clean checkout installed with the transactional installer. It follows `main` or `master` at [mafuzyk/end4-plasma](https://github.com/mafuzyk/end4-plasma), stages the new revision separately, and shows both commit IDs before you confirm. It stops rather than overwrite local changes. On a Rust install, a new release pin lets it update the bridge without Cargo.
 
-Use the rollback ID printed by the updater or installer to undo one
-transaction. Keep the checkouts it refers to.
+Log out and back in to use the new version. Updating doesn't change system packages or switch your display manager.
+
+To undo one transaction, keep the checkouts and use the rollback ID printed by the installer or updater:
 
 ```sh
 python3 kde/bin/end4-installer --rollback ID
 ```
 
-Replace `ID` with the ID from that run. To remove the managed installation
-and return to stock Plasma:
+To remove the managed installation and return to stock Plasma:
 
 ```sh
 python3 kde/bin/end4-installer --uninstall
 ```
 
-Run `python3 kde/bin/end4-installer --help` for the complete command list.
-
 ## Shortcuts
 
-You can rebind these in **System Settings → Shortcuts → KWin**.
+Rebind these in **System Settings → Shortcuts → KWin**.
 
 | Shortcut | Action |
 | --- | --- |
 | Tap Meta | Open the launcher on release |
-| Meta+Tab | Overview |
-| Meta+A / Meta+Shift+A | Left / right sidebar |
-| Meta+, | Settings |
-| Meta+V | Clipboard history |
-| Meta+Shift+S | Region screenshot |
+| Meta+Tab | Open the overview |
+| Meta+A / Meta+Shift+A | Open the left / right sidebar |
+| Meta+, | Open end4 settings |
+| Meta+V | Show clipboard history |
+| Meta+Shift+S | Capture a screen region |
 | Meta+L | Lock through KDE |
 | Meta+Shift+1–9 | Move the active window to a virtual desktop |
 
 ## Settings and themes
 
-End4 has its own settings. The Plasma page uses
-`kde/bin/end4-plasma-settings` to change supported KDE options, including
-input, desktops, effects, Night Light and power. Display mode and scale
-changes revert if you don't confirm within 15 seconds. End4's wallpaper
-setting changes its own desktop, not Plasma's.
+End4 has its own settings. Its **Plasma** page uses `kde/bin/end4-plasma-settings` for input, desktops, effects, Night Light, power, and other supported KDE options. A new display mode or scale reverts after 15 seconds unless you confirm it. The wallpaper picker changes end4's background, not Plasma's.
 
-The [custom lockscreen](kde/lock-theme/README.md) is a separate KDE theme
-preview. KDE still handles authentication. There is also an
-[optional SDDM theme](kde/login/sddm-theme/README.md). The normal install
-doesn't enable either greeter theme.
+The [custom lockscreen preview](kde/lock-theme/README.md) and [SDDM theme](kde/login/sddm-theme/README.md) are optional. The normal install enables neither. KDE still handles lockscreen authentication.
 
-## How it fits together
+## How the port works
 
-A [KWin script](kde/kwin/end4-pc-bridge/) sends windows, desktops and
-outputs over D-Bus. The bridge passes that state to Quickshell over a
-local socket and forwards window actions back to KWin. A small
-`hyprctl` shim covers the upstream calls that still exist in the shell.
-The [API map](docs/HYPRLAND-API-MAP.md) goes into detail.
+A [KWin script](kde/kwin/end4-pc-bridge/) reports windows, desktops, and outputs over D-Bus. A bridge passes that state to Quickshell over a local socket and forwards window actions back to KWin. A small `hyprctl` shim handles the upstream calls that remain. The [API map](docs/HYPRLAND-API-MAP.md) has the details.
 
-Hyprland-only effects and layer rules don't carry over. Dock and overview
-thumbnails are snapshots, not a live feed. Real-hardware multi-monitor
-coverage is still limited.
+Hyprland-only effects and layer rules don't carry over. Dock and overview thumbnails are snapshots rather than live video. The installer was tested in CachyOS and EndeavourOS VMs; real-hardware multi-monitor coverage is still limited. Other Arch derivatives may satisfy the install checks without having been tested.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for test commands. When reporting a
-desktop bug, include the versions of Plasma, KWin, Qt and Quickshell and
-what you were doing when it happened.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the test commands. For desktop bugs, include the Plasma, KWin, Qt, and Quickshell versions and what you were doing when the bug appeared.
 
 ## Credits and license
 
-End4-plasma builds on [pctrade's end4-pC](https://github.com/pctrade/end4-pC),
-a fork of [end-4's illogical-impulse](https://github.com/end-4/dots-hyprland).
-
-The project uses [GPL-3.0-only](LICENSE), the same GNU GPL v3 as
-[pctrade/end4-pC](https://github.com/pctrade/end4-pC/blob/main/LICENSE).
-See [shell/LICENSE](shell/LICENSE) for the vendored shell's copy. Third-party
-notices and licenses still apply to their respective files. See [asset credits](ASSET-CREDITS.md).
+This port builds on [pctrade's end4-pC](https://github.com/pctrade/end4-pC), a fork of [end-4's illogical-impulse](https://github.com/end-4/dots-hyprland). End4-plasma uses [GPL-3.0-only](LICENSE), matching [end4-pC's license](https://github.com/pctrade/end4-pC/blob/main/LICENSE). The vendored shell keeps its [own copy](shell/LICENSE); third-party files retain their licenses. See [asset credits](ASSET-CREDITS.md).
