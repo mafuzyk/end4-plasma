@@ -47,15 +47,18 @@ DashboardCard {
     readonly property bool powerDomain: root.domain === "idleLock" || root.domain === "power" || root.domain === "nightLight"
     readonly property bool featured: root.domain === "desktops"
     tint: root.featured ? ink.colPrimaryContainer : ink.colLayer1
-    readonly property color onTint: root.featured ? ink.colOnPrimaryContainer : ink.colOnLayer1
+    readonly property color surface: ink.compositeUiSurface(root.color)
+    readonly property color onTint: ink.readableOn(root.surface, root.featured ? ink.colOnPrimaryContainer : ink.colOnLayer1)
+    readonly property color onControl: ink.readableOn(ink.compositeUiSurface(root.controlTint, root.surface), root.onTint)
     readonly property color controlTint: root.featured ? ink.colPrimaryContainerHover : ink.colLayer2
     readonly property color controlActive: root.featured ? ink.colPrimaryContainerActive : ink.colLayer2Active
     readonly property color accentTint: root.featured ? ink.colPrimary
         : root.powerDomain ? ink.colTertiary
         : root.domain === "displays" ? ink.colPrimary : ink.colSecondary
-    readonly property color onAccentTint: root.featured ? ink.colOnPrimary
+    readonly property color accentInk: root.featured ? ink.colOnPrimary
         : root.powerDomain ? ink.colOnTertiary
         : root.domain === "displays" ? ink.colOnPrimary : ink.colOnSecondary
+    readonly property color onAccentTint: ink.readableOn(ink.compositeUiSurface(root.accentTint, root.surface), root.accentInk)
     readonly property int cardPadding: 16
     readonly property int controlColumns: width >= 610 * Math.max(1, Appearance.font.pixelSize.small / 14) ? 2 : 1
     readonly property bool stackControls: width < 300 * Math.max(1, Appearance.font.pixelSize.small / 14)
@@ -205,7 +208,7 @@ DashboardCard {
                         anchors.centerIn: parent
                         text: "remove"
                         iconSize: 16
-                        color: root.onTint
+                        color: root.onControl
                     }
                 }
                 StyledText {
@@ -214,7 +217,7 @@ DashboardCard {
                     text: stepper.display.length > 0 ? stepper.display : stepper.value + stepper.suffix
                     font.pixelSize: Appearance.font.pixelSize.small
                     font.weight: Font.Medium
-                    color: root.onTint
+                    color: root.onControl
                 }
                 RippleButton {
                     implicitWidth: 30
@@ -229,7 +232,7 @@ DashboardCard {
                         anchors.centerIn: parent
                         text: "add"
                         iconSize: 16
-                        color: root.onTint
+                        color: root.onControl
                     }
                 }
             }
@@ -269,14 +272,14 @@ DashboardCard {
                     text: chip.value
                     font.pixelSize: Appearance.font.pixelSize.small
                     font.weight: Font.Medium
-                    color: root.onTint
+                    color: root.onControl
                     wrapMode: Text.Wrap
                 }
                 MaterialSymbol {
                     visible: chip.available
                     text: "swap_horiz"
                     iconSize: 16
-                    color: root.onTint
+                    color: root.onControl
                 }
             }
         }
@@ -374,7 +377,7 @@ DashboardCard {
                     anchors.centerIn: parent
                     text: "open_in_new"
                     iconSize: 18
-                    color: root.onTint
+                    color: root.onControl
                 }
                 StyledToolTip {
                     text: Translation.tr("Open in System Settings")
@@ -836,7 +839,7 @@ DashboardCard {
                         anchors.centerIn: parent
                         text: "restart_alt"
                         iconSize: 18
-                        color: root.onTint
+                        color: root.onControl
                     }
                     StyledToolTip {
                         text: Translation.tr("Discard changes")

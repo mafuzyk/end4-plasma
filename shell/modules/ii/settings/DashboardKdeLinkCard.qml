@@ -27,7 +27,8 @@ DashboardCard {
     Accessible.onPressAction: root.launch()
     Keys.onReturnPressed: root.launch()
     Keys.onSpacePressed: root.launch()
-    readonly property color onTint: Appearance.colors.colOnLayer1
+    readonly property color surface: Appearance.colors.compositeUiSurface(root.color)
+    readonly property color onTint: Appearance.colors.readableOn(root.surface, Appearance.colors.colOnLayer1)
     tint: hovered ? Appearance.colors.colLayer1Hover : Appearance.colors.colLayer1
     border.width: 1
     border.color: hovered ? Appearance.colors.colPrimary : Appearance.colors.colOutlineVariant
@@ -85,7 +86,7 @@ DashboardCard {
                 text: "open_in_new"
                 iconSize: 16
                 fill: 1
-                color: root.hovered ? Appearance.colors.colPrimary : root.onTint
+                color: root.hovered ? Appearance.colors.readableOn(root.surface, Appearance.colors.colPrimary) : root.onTint
             }
         }
     }

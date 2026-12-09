@@ -751,7 +751,13 @@ test("all Plasma cards size to their content and wrap supporting labels at narro
 test("Plasma reuses readable Material surface roles, real toggles and semantic accents", () => {
     const card = read("shell/modules/ii/settings/DashboardPlasmaCard.qml");
     assert.match(card, /tint: root\.featured \? ink\.colPrimaryContainer : ink\.colLayer1/);
-    assert.match(card, /readonly property color onTint: root\.featured \? ink\.colOnPrimaryContainer : ink\.colOnLayer1/);
+    assert.match(card, /onTint: ink\.readableOn\(root\.surface, root\.featured \? ink\.colOnPrimaryContainer : ink\.colOnLayer1\)/);
+    const link = read("shell/modules/ii/settings/DashboardKdeLinkCard.qml");
+    assert.match(link, /onTint: Appearance\.colors\.readableOn\(root\.surface/);
+    const section = read("shell/modules/common/widgets/ContentSection.qml");
+    assert.match(section, /property color titleColor: Appearance\.colors\.colOnSecondaryContainer/);
+    const config = read("shell/modules/ii/settings/pages/PlasmaConfig.qml");
+    assert.match(config, /titleColor: Appearance\.colors\.readableOn\(/);
     assert.match(card, /root\.powerDomain \? ink\.colTertiary/);
     assert.match(card, /component ToggleRow[\s\S]{0,420}StyledSwitch/);
     assert.doesNotMatch(card, /color: root\.onTint\s*\n\s*opacity: 0\./);

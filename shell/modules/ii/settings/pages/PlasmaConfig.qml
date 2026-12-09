@@ -45,6 +45,8 @@ ContentPage {
     component PlasmaSection: ContentSection {
         id: sec
         property var items: []
+        titleColor: Appearance.colors.readableOn(
+            Appearance.colors.uiBackgroundSolid(), Appearance.colors.colOnSecondaryContainer)
         readonly property var nativeItems: items.filter(item => item.type === "plasma")
 
         Repeater {

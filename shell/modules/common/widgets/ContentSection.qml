@@ -11,6 +11,7 @@ ColumnLayout {
     property string title
     property string icon: ""
     property var bgColor: Appearance.colors.colSecondaryContainer
+    property color titleColor: Appearance.colors.colOnSecondaryContainer
     property bool collapsible: true
     property string hint: ""
     property string hintIcon: "info"
@@ -110,7 +111,7 @@ ColumnLayout {
                 elide: Text.ElideRight
                 font.pixelSize: Appearance.font.pixelSize.larger
                 font.weight: Font.Medium
-                color: Qt.tint(Appearance.colors.colOnSecondaryContainer, Qt.rgba(Appearance.colors.colPrimary.r, Appearance.colors.colPrimary.g, Appearance.colors.colPrimary.b, root.flashTint))
+                color: Qt.tint(root.titleColor, Qt.rgba(Appearance.colors.colPrimary.r, Appearance.colors.colPrimary.g, Appearance.colors.colPrimary.b, root.flashTint))
 
                 TitleScanLine {
                     anchors.left: parent.left
@@ -160,7 +161,7 @@ ColumnLayout {
                 visible: root.collapsible
                 text: root.collapsed ? "expand_more" : ""
                 iconSize: Appearance.font.pixelSize.larger
-                color: Appearance.colors.colOnSecondaryContainer
+                color: root.titleColor
                 opacity: 0.7
             }
         }
