@@ -61,6 +61,15 @@ Singleton {
         }
     }
 
+    Process {
+        id: initDefault
+        command: ["bash", Directories.presetsScriptPath, "--init-default", root.filePath]
+        onExited: code => {
+            if (code === 0) configFileView.reload();
+            else console.warn("Could not initialize shell config:", root.filePath);
+        }
+    }
+
     FileView {
         id: configFileView
         path: root.filePath
@@ -70,8 +79,9 @@ Singleton {
         onAdapterUpdated: fileWriteTimer.restart()
         onLoaded: root.ready = true
         onLoadFailed: error => {
-            if (error == FileViewError.FileNotFound) {
-                writeAdapter();
+            if (error === FileViewError.FileNotFound) {
+                if (!root.ready) initDefault.running = true;
+                else writeAdapter();
             }
         }
 

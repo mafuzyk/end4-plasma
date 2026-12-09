@@ -25,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PRESETS_SCRIPT = ROOT / "shell" / "scripts" / "presets.sh"
+BUNDLED_PRESET = ROOT / "shell" / "defaults" / "presets" / "plasma-material.json"
 CONFIG_LIB = ROOT / "shell" / "scripts" / "lib" / "config.sh"
 APPLYCOLOR_SCRIPT = ROOT / "shell" / "scripts" / "colors" / "applycolor.sh"
 
@@ -45,6 +46,10 @@ class PresetModeTests(unittest.TestCase):
         (self.scripts / "colors").mkdir(parents=True)
         (self.scripts / "lib").mkdir(parents=True)
         shutil.copy2(PRESETS_SCRIPT, self.scripts / "presets.sh")
+        bundled_dir = self.root / "defaults" / "presets"
+        bundled_dir.mkdir(parents=True)
+        self.bundled = bundled_dir / BUNDLED_PRESET.name
+        shutil.copy2(BUNDLED_PRESET, self.bundled)
         shutil.copy2(CONFIG_LIB, self.scripts / "lib" / "config.sh")
         self.switchwall_log = self.root / "switchwall.log"
         write_executable(
@@ -67,6 +72,7 @@ class PresetModeTests(unittest.TestCase):
     def env(self) -> dict[str, str]:
         env = dict(os.environ)
         env["HOME"] = str(self.home)
+        env["XDG_CONFIG_HOME"] = str(self.home / ".config")
         env["SWITCHWALL_LOG"] = str(self.switchwall_log)
         env["GSETTINGS_MODE"] = self.gsettings_mode
         env["PATH"] = f"{self.bin}:{env.get('PATH', '')}"
@@ -89,6 +95,71 @@ class PresetModeTests(unittest.TestCase):
             text=True,
         )
         return self.switchwall_log.read_text(encoding="utf-8").strip()
+
+    def run_presets(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.scripts / "presets.sh"), *args],
+            env=self.env(), check=check, capture_output=True, text=True,
+        )
+
+    def test_fresh_config_gets_bundled_preset(self) -> None:
+        config = self.config_dir / "config.json"
+        config.unlink()
+        self.run_presets("--init-default")
+        expected = json.loads(self.bundled.read_text(encoding="utf-8"))
+        del expected["_presetMeta"]
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8")), expected)
+        self.assertTrue(expected["bar"]["bottom"])
+        self.assertIn("docktoPanel", expected["bar"]["layouts"]["leftLayout"])
+        self.assertFalse(expected["dock"]["enable"])
+        self.assertFalse(self.switchwall_log.exists())
+
+    def test_initialization_never_changes_partial_existing_config(self) -> None:
+        config = self.config_dir / "config.json"
+        previous = b'{ "bar": {"bottom":false}, "audio": {"volume":40} }\n'
+        config.write_bytes(previous)
+        self.run_presets("--init-default")
+        self.assertEqual(config.read_bytes(), previous)
+        self.assertFalse(self.switchwall_log.exists())
+
+    def test_initialization_keeps_user_config_symlink(self) -> None:
+        config = self.config_dir / "config.json"
+        config.unlink()
+        target = self.config_dir / "missing-user-config.json"
+        config.symlink_to(target)
+        self.run_presets("--init-default")
+        self.assertEqual(config.readlink(), target)
+        self.assertFalse(target.exists())
+
+    def test_default_can_be_reapplied_after_a_custom_preset(self) -> None:
+        self.write_config({
+            "background": {"wallpaperPath": "/fixture/current-wallpaper.png"},
+            "dock": {"pinnedApps": ["fixture-app"]},
+            "bar": {"weather": {"city": "fixture-city"}, "screenList": ["fixture-output"]},
+        })
+        self.write_preset("different", {"bar": {"bottom": False}, "dock": {"enable": True}})
+        self.run_presets("--apply-default")
+        self.run_presets("--apply", "different")
+        config = self.config_dir / "config.json"
+        self.assertFalse(json.loads(config.read_text(encoding="utf-8"))["bar"]["bottom"])
+        self.run_presets("--apply-default")
+        switched = json.loads(config.read_text(encoding="utf-8"))
+        self.assertTrue(switched["bar"]["bottom"])
+        self.assertEqual(switched["bar"]["layouts"]["rightLayout"][-1], "clockWidget")
+        self.assertFalse(switched["dock"]["enable"])
+        self.assertEqual(switched["dock"]["pinnedApps"], ["fixture-app"])
+        self.assertEqual(switched["bar"]["weather"]["city"], "fixture-city")
+        self.assertEqual(switched["bar"]["screenList"], ["fixture-output"])
+        self.assertEqual(switched["background"]["wallpaperPath"], "/fixture/current-wallpaper.png")
+        self.assertEqual(self.switchwall_log.read_text(encoding="utf-8").splitlines(), ["--noswitch"] * 3)
+
+    def test_invalid_bundled_preset_does_not_overwrite_active_config(self) -> None:
+        self.bundled.write_text("[]", encoding="utf-8")
+        config = self.config_dir / "config.json"
+        before = config.read_bytes()
+        self.assertNotEqual(self.run_presets("--apply-default", check=False).returncode, 0)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertFalse(self.switchwall_log.exists())
 
     def test_legacy_oled_preset_forces_dark(self) -> None:
         self.write_preset("ryuko", {"appearance": {"uiBackground": "oled"}})

@@ -7,18 +7,20 @@
 #   presets.sh --rename <name> <new_name>
 #   presets.sh --export-zip <name>
 #   presets.sh --import-zip <zip_path>
+#   presets.sh --init-default [config_path]  (fresh config only)
+#   presets.sh --apply-default
 
-CONFIG_DIR="$HOME/.config/illogical-impulse"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/illogical-impulse"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 LOCAL_PRESETS_DIR="$CONFIG_DIR/presets"
 ONLINE_PRESETS_DIR="$HOME/.cache/quickshell/presets"
 IMPORTED_PRESETS_DIR="$HOME/.cache/quickshell/presets_imported"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SWITCHWALL="$SCRIPT_DIR/colors/switchwall.sh"
+BUNDLED_PRESETS_DIR="$SCRIPT_DIR/../defaults/presets"
+DEFAULT_PRESET="plasma-material"
 # shellcheck source=lib/config.sh
 source "$SCRIPT_DIR/lib/config.sh"
-
-mkdir -p "$LOCAL_PRESETS_DIR" "$ONLINE_PRESETS_DIR" "$IMPORTED_PRESETS_DIR"
 
 # Blacklist: appearance.fonts (UI font families can break the layout) + General (time/battery/audio/sounds/language/workSafety) + Services (ai/networking/musicRecognition/search/screenRecord/screenSnip/updates/bar.weather) + Hyprland non-styling
 # Keep: appearance/background/bar(non-weather)/dock/lock/overview/panelFamily etc. + hyprland.decoration/gaps/animations
@@ -44,8 +46,43 @@ current_theme_mode() {
     esac
 }
 
+initialize_default() {
+    local file="$1" tmp
+    # An existing config, even a partial one or a symlink, belongs to the user.
+    if [ -e "$file" ] || [ -L "$file" ]; then return 0; fi
+    mkdir -p -- "$(dirname -- "$file")" || return 1
+    tmp=$(mktemp -- "$file.init.XXXXXX") || return 1
+    # Keep the typed QML defaults as a fallback if the shipped JSON is unavailable.
+    if ! jq -e "select(type == \"object\") | $BLACKLIST_FILTER" \
+        "$BUNDLED_PRESETS_DIR/$DEFAULT_PRESET.json" > "$tmp"; then
+        echo "Could not load the built-in preset; using the shell defaults" >&2
+        printf '{}\n' > "$tmp" || { rm -f -- "$tmp"; return 1; }
+    fi
+    # The file appears atomically, and concurrent startup cannot replace it.
+    if ! ln -T -- "$tmp" "$file" 2>/dev/null && [ ! -e "$file" ] && [ ! -L "$file" ]; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    rm -f -- "$tmp"
+}
+
 action="$1"
 shift
+
+if [ "$action" = "--init-default" ]; then
+    initialize_default "${1:-$CONFIG_FILE}"
+    exit $?
+fi
+
+mkdir -p "$LOCAL_PRESETS_DIR" "$ONLINE_PRESETS_DIR" "$IMPORTED_PRESETS_DIR"
+
+if [ "$action" = "--apply-default" ]; then
+    action="--apply"
+    bundled=true
+    set -- "$DEFAULT_PRESET"
+else
+    bundled=false
+fi
 
 online=false
 args=()
@@ -136,7 +173,9 @@ if [ -z "$name" ]; then
     exit 1
 fi
 
-if $imported; then
+if $bundled; then
+    PRESETS_DIR="$BUNDLED_PRESETS_DIR"
+elif $imported; then
     PRESETS_DIR="$IMPORTED_PRESETS_DIR"
 elif $online; then
     PRESETS_DIR="$ONLINE_PRESETS_DIR"
@@ -185,10 +224,16 @@ case "$action" in
             *) preset_mode="" ;;
         esac
         # Filter preset input before merge so blacklisted keys never overwrite local config
-        tmp=$(mktemp)
-        jq "$BLACKLIST_FILTER" "$preset_file" > "$tmp"
-        jq -s '.[0] * .[1] | del(._presetMeta)' "$CONFIG_FILE" "$tmp" | config_json_replace "$CONFIG_FILE"
-        rm -f "$tmp"
+        if ! merged=$(jq -es "
+            if length == 2 and all(.[]; type == \"object\") then
+                .[0] * (.[1] | $BLACKLIST_FILTER) | del(._presetMeta)
+            else error(\"expected a config and a preset object\")
+            end
+        " "$CONFIG_FILE" "$preset_file"); then
+            echo "Error: could not merge preset: $name" >&2
+            exit 1
+        fi
+        printf '%s\n' "$merged" | config_json_replace "$CONFIG_FILE" || exit 1
         # Legacy presets have no explicit mode. An OLED background is forced
         # black, so it only works with a dark palette; normal themed presets
         # keep the previous implicit behavior (current system mode).

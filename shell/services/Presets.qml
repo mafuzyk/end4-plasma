@@ -18,6 +18,11 @@ Singleton {
 
     signal renamed(string oldName, string newName)
 
+    readonly property string bundledTitle: Translation.tr("Plasma Material")
+    readonly property string bundledPath: Quickshell.shellPath("defaults/presets/plasma-material.json")
+    readonly property string bundledWallpaper: Quickshell.shellPath("assets/images/default_wallpaper.png")
+    readonly property string bundledDescription: Translation.tr("The default layout. Keeps your wallpaper when applied.")
+
     FolderListModel {
         id: presetsFolderModel
         folder: Qt.resolvedUrl(Directories.userPresetsPath)
@@ -368,6 +373,14 @@ Singleton {
         Wallpapers.confirmedPath = ""
         Wallpapers.previewPath = ""
         Quickshell.execDetached(["bash", Directories.presetsScriptPath, "--apply", name])
+    }
+
+    function applyBundled() {
+        GlobalStates.settingsOpen = false
+        Collage.armEntrance()
+        Wallpapers.confirmedPath = ""
+        Wallpapers.previewPath = ""
+        Quickshell.execDetached(["bash", Directories.presetsScriptPath, "--apply-default"])
     }
 
     function applyOnline(name) {

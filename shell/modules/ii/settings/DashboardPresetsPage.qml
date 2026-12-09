@@ -21,7 +21,7 @@ Item {
     readonly property real dpr: root.Window.window?.devicePixelRatio ?? Screen.devicePixelRatio ?? 1
 
     readonly property var sources: [
-        { id: "mine", name: Translation.tr("My presets"), icon: "person", model: Presets.folderModel, count: Presets.folderModel.count },
+        { id: "mine", name: Translation.tr("My presets"), icon: "person", model: Presets.folderModel, count: Presets.folderModel.count + 1 },
         { id: "downloaded", name: Translation.tr("Downloaded"), icon: "cloud_download", model: Presets.onlineFolderModel, count: Presets.onlineFolderModel.count },
         { id: "imported", name: Translation.tr("Imported"), icon: "upload", model: Presets.importedFolderModel, count: Presets.importedFolderModel.count },
         { id: "online", name: Translation.tr("Browse online"), icon: "public", model: null, count: PresetsOnline.pending.length }
@@ -79,9 +79,11 @@ Item {
         const model = currentModel;
         if (!model) return [];
         const items = [];
+        if (source === "mine")
+            items.push({ fileName: "plasma-material.json", filePath: Presets.bundledPath, builtIn: true });
         for (let i = 0; i < model.count; i++)
-            items.push({ fileName: model.get(i, "fileName"), filePath: model.get(i, "filePath") });
-        return rankBy(items, item => item.fileName.replace(".json", ""));
+            items.push({ fileName: model.get(i, "fileName"), filePath: model.get(i, "filePath"), builtIn: false });
+        return rankBy(items, item => item.builtIn ? Presets.bundledTitle : item.fileName.replace(".json", ""));
     }
 
     readonly property var onlineEntries: rankOnline(PresetsOnline.pending)
@@ -117,7 +119,8 @@ Item {
     }
 
     function applyPreset(preset) {
-        if (preset.source === "downloaded") Presets.applyOnline(preset.name);
+        if (preset.source === "bundled") Presets.applyBundled();
+        else if (preset.source === "downloaded") Presets.applyOnline(preset.name);
         else if (preset.source === "imported") Presets.applyImported(preset.name);
         else Presets.apply(preset.name);
     }
@@ -393,6 +396,8 @@ Item {
                 readonly property string fileName: modelData.fileName
                 readonly property string filePath: modelData.filePath
                 readonly property string presetName: fileName.replace(".json", "")
+                readonly property bool builtIn: modelData.builtIn
+                readonly property string title: builtIn ? Presets.bundledTitle : PresetsOnline.displayName(presetName).replace(/_/g, " ")
                 property var summary: ({})
                 property bool loaded: false
 
@@ -403,7 +408,12 @@ Item {
                     path: cell.filePath
                     onLoaded: {
                         try {
-                            cell.summary = root.summaryOf(JSON.parse(text()));
+                            const summary = root.summaryOf(JSON.parse(text()));
+                            if (cell.builtIn) {
+                                summary.description = Presets.bundledDescription;
+                                summary.wallpaper = Presets.bundledWallpaper;
+                            }
+                            cell.summary = summary;
                             cell.loaded = true;
                             PresetThumbs.request(cell.summary.wallpaper);
                         } catch (e) {
@@ -467,7 +477,7 @@ Item {
 
                             StyledText {
                                 Layout.fillWidth: true
-                                text: PresetsOnline.displayName(cell.presetName).replace(/_/g, " ")
+                                text: cell.title
                                 font.pixelSize: Appearance.font.pixelSize.larger
                                 font.weight: Font.DemiBold
                                 color: "white"
@@ -519,7 +529,11 @@ Item {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                root.selected = { name: cell.presetName, source: root.source, summary: cell.summary, wallpaper: cell.summary.wallpaper ?? "" };
+                                root.selected = {
+                                    name: cell.presetName, title: cell.title,
+                                    source: cell.builtIn ? "bundled" : root.source,
+                                    summary: cell.summary, wallpaper: cell.summary.wallpaper ?? ""
+                                };
                             }
                         }
                     }

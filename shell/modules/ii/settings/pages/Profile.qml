@@ -554,22 +554,19 @@ ContentPage {
             // Helper to trigger
             Item { id: importDialog; function open(){ importDialogLoader.active = true } }
 
-            StyledText {
-                Layout.fillWidth: true
-                Layout.topMargin: 40
-                visible: Presets.folderModel.count === 0
-                horizontalAlignment: Text.AlignHCenter
-                text: Translation.tr("No presets yet")
-                color: Appearance.colors.colSubtext
-                font.pixelSize: Appearance.font.pixelSize.normal
-            }
-
             Flow {
                 Layout.topMargin: 10
                 Layout.fillWidth: true
                 width: parent.width
                 spacing: 12
-                visible: Presets.folderModel.count > 0
+
+                PresetsCard {
+                    builtIn: true
+                    title: Presets.bundledTitle
+                    description: Presets.bundledDescription
+                    imageSource: Presets.bundledWallpaper
+                    onApply: () => Presets.applyBundled()
+                }
 
                 Repeater {
                     model: Presets.folderModel

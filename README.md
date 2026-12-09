@@ -53,6 +53,8 @@ python3 kde/bin/end4-installer --install
 
 Prefer the graphical wizard? Run `python3 kde/bin/end4-installer` without flags. It requires PyQt6.
 
+New profiles start with **Plasma Material**: a bottom panel with the launcher and tasks on the left, the tray and clock on the right, and Material You colors from your wallpaper. Existing profiles keep their layout. Pick another preset whenever you like, or choose **Plasma Material** in **My presets** to bring the default layout back without replacing your wallpaper.
+
 <details>
 <summary>Prebuilt bridge, source builds, and offline installs</summary>
 

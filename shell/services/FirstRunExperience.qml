@@ -1,5 +1,7 @@
 pragma Singleton
 
+import QtQml
+
 import qs.modules.common
 import qs.modules.common.functions
 import Quickshell
@@ -25,8 +27,26 @@ Singleton {
         Quickshell.execDetached(["bash", "-c", `echo '${root.firstRunFileContent}' > '${root.firstRunFilePath}'`])
     }
 
+    property bool pendingFirstRun: false
+
+    function maybeHandleFirstRun() {
+        if (!root.pendingFirstRun || !Config.ready) return;
+        root.pendingFirstRun = false;
+        firstRunFileView.setText(root.firstRunFileContent);
+        root.handleFirstRun();
+    }
+
+    Connections {
+        target: Config
+        function onReadyChanged() { root.maybeHandleFirstRun(); }
+    }
+
     function handleFirstRun() {
-        Quickshell.execDetached([Directories.wallpaperSwitchScriptPath, root.defaultWallpaperPath])
+        // Recreating the welcome marker after an upgrade must not replace
+        // the wallpaper selected by a user with an existing config.
+        if (!Config.options.background.wallpaperPath)
+            Quickshell.execDetached([Directories.wallpaperSwitchScriptPath, root.defaultWallpaperPath])
+
         if (WM.compositor === "kwin")
             welcomeProcess.running = true
         else
@@ -44,8 +64,8 @@ Singleton {
         path: Qt.resolvedUrl(firstRunFilePath)
         onLoadFailed: (error) => {
             if (error == FileViewError.FileNotFound) {
-                firstRunFileView.setText(root.firstRunFileContent)
-                root.handleFirstRun()
+                root.pendingFirstRun = true;
+                root.maybeHandleFirstRun();
             }
         }
     }

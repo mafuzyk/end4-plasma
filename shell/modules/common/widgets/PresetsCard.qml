@@ -14,6 +14,7 @@ Rectangle {
     property string imageSource: ""
     property string title: ""
     property string description: ""
+    property bool builtIn: false
     property var onApply: () => {}
     property var onRemove: () => {}
     property var onOverwrite: () => {}
@@ -53,6 +54,7 @@ Rectangle {
                 Layout.alignment: Qt.AlignVCenter
             }
             ColumnLayout{
+                Layout.fillWidth: true
                 spacing: -4
                 StyledText {
                     Layout.fillWidth: true
@@ -75,6 +77,7 @@ Rectangle {
                 }
             }
             Item {
+                visible: !root.builtIn
                 Layout.alignment: Qt.AlignRight
                 Layout.rightMargin: 8
                 implicitWidth: 32
@@ -155,6 +158,7 @@ Rectangle {
 
             GroupButton {
                 id: removeBtn
+                visible: !root.builtIn
                 bounce: false
                 toggled: false
                 leftRadius: height / 2

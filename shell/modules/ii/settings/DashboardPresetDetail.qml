@@ -277,7 +277,7 @@ Item {
                             anchors.left: parent.left
                             anchors.right: parent.right
                             visible: !root.renaming
-                            text: PresetsOnline.displayName(root.preset.name).replace(/_/g, " ")
+                            text: root.preset.title ?? PresetsOnline.displayName(root.preset.name).replace(/_/g, " ")
                             font.pixelSize: 28
                             font.weight: Font.DemiBold
                             color: Appearance.colors.colOnSecondaryContainer

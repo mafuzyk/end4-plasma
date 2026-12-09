@@ -1,0 +1,45 @@
+{
+  "_presetMeta": {
+    "description": "A Plasma-style bottom panel with Material You colors."
+  },
+  "panelFamily": "ii",
+  "appearance": {
+    "uiBackground": "themed",
+    "palette": {
+      "type": "scheme-tonal-spot",
+      "accentColor": "",
+      "namedScheme": "",
+      "namedSchemePrimary": "",
+      "namedSchemeSecondary": ""
+    }
+  },
+  "bar": {
+    "bottom": true,
+    "vertical": false,
+    "cornerStyle": 4,
+    "showFrame": false,
+    "showBackground": true,
+    "followFrameColor": false,
+    "groupColor": "layer1",
+    "borderless": "pills",
+    "widgetStyles": [],
+    "autoHide": {
+      "enable": false
+    },
+    "layouts": {
+      "leftLayout": [
+        "launcherButton",
+        "docktoPanel"
+      ],
+      "middleLayout": [],
+      "rightLayout": [
+        "sysTray",
+        "systemIcons",
+        "clockWidget"
+      ]
+    }
+  },
+  "dock": {
+    "enable": false
+  }
+}
