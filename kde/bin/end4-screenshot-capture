@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Capture a KWin output to PNG using org.kde.KWin.ScreenShot2.
+
+Usage: end4-screenshot-capture <output-name> <file.png>
+
+The region selector expects one background image per output. KWin does not
+implement wlr-screencopy (so grim cannot be used), but ScreenShot2 returns raw
+RGBX8888 frames over a pipe.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import dbus
+import numpy as np
+from PIL import Image
+
+INTERFACE = "org.kde.KWin.ScreenShot2"
+OBJECT = "/org/kde/KWin/ScreenShot2"
+
+
+def capture(screen: str, path: str) -> None:
+    bus = dbus.SessionBus()
+    obj = bus.get_object("org.kde.KWin", OBJECT)
+
+    read_fd, write_fd = os.pipe()
+    try:
+        meta = obj.CaptureScreen(
+            screen,
+            {"include-cursor": False, "native-resolution": False},
+            dbus.types.UnixFd(write_fd),
+            dbus_interface=INTERFACE,
+        )
+    finally:
+        os.close(write_fd)
+
+    chunks = []
+    while True:
+        chunk = os.read(read_fd, 1 << 20)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    os.close(read_fd)
+    data = b"".join(chunks)
+
+    width = int(meta["width"])
+    height = int(meta["height"])
+    stride = int(meta["stride"])
+
+    # ScreenShot2 returns raw QImage::Format_RGBX8888 (or RGBA8888): four
+    # bytes per pixel, row padded to stride.
+    frame = np.frombuffer(data, dtype=np.uint8)
+    frame = frame.reshape((height, stride // 4, 4))[:, :width, :3]
+    image = Image.fromarray(frame, "RGB")
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    image.save(path, format="PNG")
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2:
+        print("usage: end4-screenshot-capture <output> <file.png>", file=sys.stderr)
+        return 2
+    capture(argv[0], argv[1])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

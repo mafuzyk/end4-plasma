@@ -1,0 +1,2259 @@
+#!/usr/bin/env python3
+"""Typed Plasma settings helper for the end4-pC Quickshell settings page.
+
+This helper is deliberately narrow: it exposes a fixed set of actions for
+nine domains (virtual desktops, keyboard, cursor, pointer devices, desktop
+effects, Night Light, idle lock, power and displays) and validates every
+value before touching the session. There is no generic "write this key"
+action and no shell execution: config files are edited in place (preserving
+unrelated keys and comments) and external tools are invoked by argv only.
+
+Reads never write. Applying returns the re-read state so the caller can
+follow the Read -> Draft -> Apply -> Re-read cycle.
+
+Display mode/scale writes are transactional: `apply-display` stores the prior
+mode/scale in a root-only state file and spawns a detached `rollback-wait`
+watchdog. If the change is not confirmed within the requested delay (15 s by
+default), the watchdog restores the prior state with `kscreen-doctor`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Iterator, Sequence
+
+KWIN_SERVICE = "org.kde.KWin"
+KWIN_PATH = "/KWin"
+VDM_PATH = "/VirtualDesktopManager"
+VDM_IFACE = "org.kde.KWin.VirtualDesktopManager"
+KCONFIG_NOTIFY_IFACE = "org.kde.kconfig.notify"
+KEYBOARD_SERVICE = "org.kde.keyboard"
+LAYOUTS_PATH = "/Layouts"
+LAYOUTS_IFACE = "org.kde.KeyboardLayouts"
+PROPS_IFACE = "org.freedesktop.DBus.Properties"
+INPUT_DEVICE_MANAGER_PATH = "/org/kde/KWin/InputDevice"
+INPUT_DEVICE_MANAGER_IFACE = "org.kde.KWin.InputDeviceManager"
+INPUT_DEVICE_IFACE = "org.kde.KWin.InputDevice"
+EFFECTS_PATH = "/Effects"
+EFFECTS_IFACE = "org.kde.kwin.Effects"
+NIGHT_LIGHT_PATH = "/org/kde/KWin/NightLight"
+NIGHT_LIGHT_IFACE = "org.kde.KWin.NightLight"
+POWER_SERVICE = "org.kde.Solid.PowerManagement"
+POWER_MANAGEMENT_PATH = "/org/kde/Solid/PowerManagement"
+POWER_MANAGEMENT_IFACE = "org.kde.Solid.PowerManagement"
+POWER_PROFILE_PATH = "/org/kde/Solid/PowerManagement/Actions/PowerProfile"
+POWER_PROFILE_IFACE = "org.kde.Solid.PowerManagement.Actions.PowerProfile"
+SCREENSAVER_SERVICE = "org.kde.screensaver"
+SCREENSAVER_PATH = "/ScreenSaver"
+SCREENSAVER_IFACE = "org.kde.screensaver"
+
+KCMINPUTRC = "kcminputrc"
+KWINRC = "kwinrc"
+KDEGLOBALS = "kdeglobals"
+KSCREENLOCKERRC = "kscreenlockerrc"
+POWERDEVILRC = "powerdevilrc"
+
+MIN_DESKTOPS = 1
+MAX_DESKTOPS = 32
+MIN_REPEAT_DELAY = 100
+MAX_REPEAT_DELAY = 2000
+MIN_REPEAT_RATE = 5
+MAX_REPEAT_RATE = 100
+MIN_CURSOR_SIZE = 16
+MAX_CURSOR_SIZE = 96
+CURSOR_SIZE_STEP = 2
+STANDARD_CURSOR_SIZES = tuple(range(MIN_CURSOR_SIZE, MAX_CURSOR_SIZE + 1, CURSOR_SIZE_STEP))
+CURSOR_THEME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,127}$")
+XCURSOR_MAGIC = b"Xcur"
+XCURSOR_IMAGE_TYPE = 0xFFFD0002
+
+DEFAULT_REPEAT_DELAY = 600
+DEFAULT_REPEAT_RATE = 25
+DEFAULT_NUMLOCK = 2
+DEFAULT_CURSOR_THEME = "breeze_cursors"
+DEFAULT_CURSOR_SIZE = 24
+
+MIN_POINTER_ACCEL = -1.0
+MAX_POINTER_ACCEL = 1.0
+MIN_ANIMATION_SPEED = 0.0
+MAX_ANIMATION_SPEED = 4.0
+MIN_NIGHT_TEMPERATURE = 1000
+MAX_NIGHT_TEMPERATURE = 6500
+MIN_DAY_TEMPERATURE = 1000
+MAX_DAY_TEMPERATURE = 6500
+DEFAULT_ANIMATION_SPEED = 1.0
+DEFAULT_BORDER_SIZE = "Normal"
+DEFAULT_NIGHT_TEMPERATURE = 4500
+DEFAULT_DAY_TEMPERATURE = 6500
+BORDER_SIZES = (
+    "None",
+    "NoSides",
+    "Tiny",
+    "Normal",
+    "Large",
+    "VeryLarge",
+    "Huge",
+    "VeryHuge",
+    "Oversized",
+)
+NIGHT_LIGHT_MODES = ("DarkLight", "Constant")
+DEFAULT_NIGHT_LIGHT_MODE = "DarkLight"
+MIN_IDLE_TIMEOUT = 0
+MAX_IDLE_TIMEOUT = 120
+DEFAULT_IDLE_TIMEOUT = 5
+DEFAULT_AUTOLOCK = True
+DEFAULT_LOCK_ON_RESUME = True
+MIN_AC_SUSPEND_MINUTES = 0
+MAX_AC_SUSPEND_MINUTES = 240
+SUSPEND_SEC_PER_MINUTE = 60
+SUSPEND_MS_PER_MINUTE = 60000
+DEFAULT_AC_SUSPEND_MINUTES = 15
+AC_SUSPEND_ACTIONS = (0, 1, 2, 8)
+DEFAULT_AC_SUSPEND_ACTION = 0
+DISPLAY_COMMAND_TIMEOUT = 2
+DISPLAY_APPLY_TIMEOUT = 15
+MIN_DISPLAY_SCALE = 0.5
+MAX_DISPLAY_SCALE = 3.0
+MIN_ROLLBACK_SECONDS = 1
+MAX_ROLLBACK_SECONDS = 60
+DEFAULT_ROLLBACK_SECONDS = 15
+# Upper bound for the internal watchdog, which tests drive with sub-second
+# delays; applying still clamps the user-facing value to 1..60 seconds.
+MAX_WATCHDOG_DELAY = 120.0
+DISPLAY_ROLLBACK_FILE = "display-rollback.json"
+DISPLAY_ROLLBACK_LOCK = "display-rollback.lock"
+ROLLBACK_TOKEN_RE = re.compile(r"[0-9a-f]{32}")
+DISPLAY_MODE_RE = re.compile(r"[A-Za-z0-9._:@+-]{1,128}")
+# sysName is used to build a D-Bus object path segment under
+# /org/kde/KWin/InputDevice/<sysName>, so restrict strictly to event<N>.
+SYS_NAME_RE = re.compile(r"event[0-9]+")
+
+
+class SettingsError(Exception):
+    """A rejected value or an unavailable system interface."""
+
+
+# -- paths -------------------------------------------------------------------
+
+
+def config_dir() -> Path:
+    """Resolve XDG_CONFIG_HOME at call time so tests can redirect it."""
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+
+
+def config_path(name: str) -> Path:
+    return config_dir() / name
+
+
+# -- KConfig (INI) editing without losing unrelated content -------------------
+
+
+def _read_text(path: Path) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return ""
+
+
+def read_config_value(path: Path, group: str, key: str, default: str | None = None) -> str | None:
+    """Read one key from one group, ignoring the rest of the file."""
+    in_group = False
+    for line in _read_text(path).splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            in_group = stripped[1:-1] == group
+            continue
+        if in_group and "=" in stripped:
+            name, value = stripped.split("=", 1)
+            if name.strip() == key:
+                return value.strip()
+    return default
+
+
+def _apply_kconfig_update(
+    lines: list[str],
+    group: str,
+    key: str,
+    text: str,
+    default_newline: str,
+) -> None:
+    in_group = False
+    group_start: int | None = None
+    group_end: int | None = None
+    key_index: int | None = None
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_group:
+                group_end = index
+                break
+            in_group = stripped[1:-1] == group
+            if in_group:
+                group_start = index
+            continue
+        if in_group and "=" in stripped:
+            name = stripped.split("=", 1)[0].strip()
+            if name == key:
+                key_index = index
+                break
+
+    if key_index is not None:
+        existing = lines[key_index]
+        line_nl = "\r\n" if existing.endswith("\r\n") else ("\n" if existing.endswith("\n") else default_newline)
+        lines[key_index] = f"{key}={text}{line_nl}"
+    elif group_start is not None:
+        insert_at = group_end if group_end is not None else len(lines)
+        if insert_at == len(lines) and lines and not lines[-1].endswith(("\n", "\r")):
+            lines[-1] += default_newline
+        lines.insert(insert_at, f"{key}={text}{default_newline}")
+    else:
+        if lines and not lines[-1].endswith(("\n", "\r")):
+            lines[-1] += default_newline
+        lines.append(f"[{group}]{default_newline}")
+        lines.append(f"{key}={text}{default_newline}")
+
+
+def write_config_values(path: Path, updates: Sequence[tuple[str, str, str]]) -> None:
+    """Apply a batch of KConfig updates atomically under an advisory lock."""
+    if not updates:
+        return
+    normalized: list[tuple[str, str, str]] = []
+    for group, key, value in updates:
+        text = str(value)
+        if "\n" in text or "\r" in text:
+            raise SettingsError("config values must be single-line")
+        normalized.append((group, key, text))
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f".{path.name}.end4-lock")
+    with open(lock_path, "a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            lines = _read_text(path).splitlines(keepends=True)
+            default_newline = "\r\n" if any(line.endswith("\r\n") for line in lines) else "\n"
+            for group, key, text in normalized:
+                _apply_kconfig_update(lines, group, key, text, default_newline)
+
+            temp_path: str | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    newline="",
+                    dir=path.parent,
+                    prefix=f".{path.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as temp_file:
+                    temp_path = temp_file.name
+                    temp_file.write("".join(lines))
+                    temp_file.flush()
+                    os.fsync(temp_file.fileno())
+                if path.exists():
+                    os.chmod(temp_path, path.stat().st_mode)
+                os.replace(temp_path, path)
+                temp_path = None
+            finally:
+                if temp_path is not None:
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        pass
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def write_config_value(path: Path, group: str, key: str, value: str) -> None:
+    """Set one key in one group, preserving every other byte of the file."""
+    write_config_values(path, [(group, key, value)])
+
+
+# -- D-Bus adapter -----------------------------------------------------------
+
+
+class DbusAdapter:
+    """Thin wrapper around python-dbus with the calls this helper needs."""
+
+    def __init__(self) -> None:
+        try:
+            import dbus
+        except ImportError as error:  # pragma: no cover - dependency check
+            raise SettingsError("python-dbus is not available") from error
+        self._dbus = dbus
+        try:
+            self.bus = dbus.SessionBus()
+        except Exception as error:
+            raise SettingsError("cannot connect to the session bus: " + str(error)) from error
+
+    def uint(self, value: int) -> Any:
+        return self._dbus.UInt32(int(value))
+
+    def _properties(self, service: str, path: str) -> Any:
+        obj = self.bus.get_object(service, path)
+        return self._dbus.Interface(obj, PROPS_IFACE)
+
+    def get_property(self, service: str, path: str, interface: str, name: str) -> Any:
+        return self._properties(service, path).Get(interface, name)
+
+    def set_property(self, service: str, path: str, interface: str, name: str, value: Any) -> None:
+        self._properties(service, path).Set(interface, name, value)
+
+    def call(self, service: str, path: str, interface: str, method: str, *args: Any) -> Any:
+        obj = self.bus.get_object(service, path)
+        iface = self._dbus.Interface(obj, interface)
+        return getattr(iface, method)(*args)
+
+    def notify_config_changed(self, resource: str, group: str, keys: Sequence[str]) -> None:
+        signal = self._dbus.lowlevel.SignalMessage(
+            f"/{resource}",
+            KCONFIG_NOTIFY_IFACE,
+            "ConfigChanged",
+        )
+        payload = self._dbus.Dictionary(
+            {
+                group: self._dbus.Array(
+                    [self._dbus.ByteArray(key.encode("utf-8")) for key in keys],
+                    signature="ay",
+                )
+            },
+            signature="saay",
+        )
+        signal.append(payload, signature="a{saay}")
+        self.bus.send_message(signal)
+        self.bus.flush()
+
+
+def get_dbus() -> DbusAdapter:
+    """Seam for tests: they replace this with a fake adapter."""
+    return DbusAdapter()
+
+
+def _notify_kconfig_and_reconfigure(
+    resource: str,
+    group: str,
+    keys: Sequence[str],
+    dbus: Any | None = None,
+) -> Any | None:
+    """Best-effort live KConfig/KWin reload notification after persisting config."""
+    adapter = dbus
+    if adapter is None:
+        try:
+            adapter = get_dbus()
+        except SettingsError:
+            return None
+    if keys:
+        try:
+            adapter.notify_config_changed(resource, group, list(keys))
+        except Exception:
+            pass
+    try:
+        adapter.call(KWIN_SERVICE, KWIN_PATH, KWIN_SERVICE, "reconfigure")
+    except Exception:
+        pass
+    return adapter
+
+
+# -- external command runner -------------------------------------------------
+
+
+def run_command(
+    argv: Sequence[str],
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run an allowlisted argv (never a shell string). Seam for tests."""
+    return subprocess.run(
+        list(argv),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+        env=env,
+    )
+
+
+# -- virtual desktops --------------------------------------------------------
+
+
+def _parse_desktop_entry(entry: Any, fallback_index: int) -> tuple[int, str, str]:
+    if isinstance(entry, dict):
+        pos = _to_int(entry.get("position"), fallback_index)
+        desktop_id = str(entry.get("id", ""))
+        raw_name = entry.get("name")
+        name = str(raw_name) if raw_name else f"Desktop {pos + 1}"
+        return pos, desktop_id, name
+    if isinstance(entry, (tuple, list)) and len(entry) >= 3:
+        pos = _to_int(entry[0], fallback_index)
+        desktop_id = str(entry[1])
+        name = str(entry[2]) if entry[2] else f"Desktop {pos + 1}"
+        return pos, desktop_id, name
+    if isinstance(entry, (tuple, list)) and len(entry) == 2:
+        desktop_id = str(entry[0])
+        name = str(entry[1]) if entry[1] else f"Desktop {fallback_index + 1}"
+        return fallback_index, desktop_id, name
+    desktop_id = str(entry)
+    return fallback_index, desktop_id, f"Desktop {fallback_index + 1}"
+
+
+def _dbus_desktops(dbus: Any) -> list[tuple[int, str, str]]:
+    """Read KWin 6 VirtualDesktopManager.desktops as sorted (pos, id, name) tuples."""
+    value = dbus.get_property(KWIN_SERVICE, VDM_PATH, VDM_IFACE, "desktops")
+    entries = [_parse_desktop_entry(item, index) for index, item in enumerate(value)]
+    entries.sort(key=lambda item: item[0])
+    return entries
+
+
+def _desktops_from_config() -> dict[str, Any]:
+    path = config_path(KWINRC)
+    raw_count = (
+        read_config_value(path, "Desktops", "Number")
+        or read_config_value(path, "Desktops", "NumberOfDesktops")
+        or "1"
+    )
+    raw_rows = read_config_value(path, "Desktops", "Rows") or "1"
+    count = _to_int(raw_count, 1)
+    rows = _to_int(raw_rows, 1)
+    names = []
+    for index in range(1, count + 1):
+        names.append(read_config_value(path, "Desktops", f"Name_{index}") or f"Desktop {index}")
+    return {"count": count, "rows": max(1, min(rows, count)), "desktops": names, "source": "kwinrc"}
+
+
+def read_desktops(dbus: Any | None = None) -> dict[str, Any]:
+    """Read the desktop count, rows and names. Never writes."""
+    try:
+        adapter = dbus or get_dbus()
+        count = int(adapter.get_property(KWIN_SERVICE, VDM_PATH, VDM_IFACE, "count"))
+    except Exception:
+        return _desktops_from_config()
+    try:
+        rows = int(adapter.get_property(KWIN_SERVICE, VDM_PATH, VDM_IFACE, "rows"))
+    except Exception:
+        rows = 1
+    try:
+        entries = _dbus_desktops(adapter)
+        names = [name for _, _, name in entries] if entries else [f"Desktop {i + 1}" for i in range(count)]
+    except Exception:
+        names = [f"Desktop {i + 1}" for i in range(count)]
+    return {"count": count, "rows": max(1, min(rows, count)), "desktops": names, "source": "dbus"}
+
+
+def validate_desktops(count: int, rows: int) -> tuple[int, int]:
+    if not MIN_DESKTOPS <= count <= MAX_DESKTOPS:
+        raise SettingsError(f"desktop count must be {MIN_DESKTOPS}..{MAX_DESKTOPS}")
+    if not MIN_DESKTOPS <= rows <= MAX_DESKTOPS:
+        raise SettingsError(f"desktop rows must be {MIN_DESKTOPS}..{MAX_DESKTOPS}")
+    return count, max(1, min(rows, count))
+
+
+def apply_desktops(count: int, rows: int, dbus: Any | None = None) -> dict[str, Any]:
+    count, rows = validate_desktops(count, rows)
+    adapter = dbus or get_dbus()
+    entries = _dbus_desktops(adapter)
+    if len(entries) < count:
+        for position in range(len(entries), count):
+            adapter.call(
+                KWIN_SERVICE, VDM_PATH, VDM_IFACE, "createDesktop",
+                adapter.uint(position), f"Desktop {position + 1}",
+            )
+    elif len(entries) > count:
+        while len(entries) > count:
+            _, desktop_id, _ = entries.pop()
+            if not desktop_id:
+                raise SettingsError("virtual desktop entry is missing its id")
+            adapter.call(
+                KWIN_SERVICE, VDM_PATH, VDM_IFACE, "removeDesktop",
+                str(desktop_id),
+            )
+    adapter.set_property(KWIN_SERVICE, VDM_PATH, VDM_IFACE, "rows", adapter.uint(rows))
+    return read_desktops(adapter)
+
+
+# -- keyboard ----------------------------------------------------------------
+
+
+def _to_int(value: Any, default: int) -> int:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def read_layouts(dbus: Any | None = None) -> tuple[list[dict[str, str]], int]:
+    try:
+        adapter = dbus or get_dbus()
+        raw = adapter.call(KEYBOARD_SERVICE, LAYOUTS_PATH, LAYOUTS_IFACE, "getLayoutsList")
+        layouts = []
+        for item in raw:
+            parts = [str(part) for part in item]
+            layout = parts[0] if parts else ""
+            variant = parts[1] if len(parts) > 1 else ""
+            display = parts[2] if len(parts) > 2 and parts[2] else (layout + (" (" + variant + ")" if variant else ""))
+            layouts.append({"layout": layout, "variant": variant, "displayName": display})
+        active = int(adapter.call(KEYBOARD_SERVICE, LAYOUTS_PATH, LAYOUTS_IFACE, "getLayout"))
+        return layouts, active
+    except Exception:
+        return [], -1
+
+
+def read_keyboard(dbus: Any | None = None) -> dict[str, Any]:
+    """Read keyboard repeat settings and the active layout. Never writes."""
+    path = config_path(KCMINPUTRC)
+    layouts, active = read_layouts(dbus)
+    return {
+        "repeatDelay": _to_int(read_config_value(path, "Keyboard", "RepeatDelay"), DEFAULT_REPEAT_DELAY),
+        "repeatRate": _to_int(read_config_value(path, "Keyboard", "RepeatRate"), DEFAULT_REPEAT_RATE),
+        "numLock": _to_int(read_config_value(path, "Keyboard", "NumLock"), DEFAULT_NUMLOCK),
+        "layouts": layouts,
+        "activeLayout": active,
+    }
+
+
+def validate_keyboard(
+    repeat_delay: int | None,
+    repeat_rate: int | None,
+    numlock: int | None,
+) -> None:
+    if repeat_delay is not None and not MIN_REPEAT_DELAY <= repeat_delay <= MAX_REPEAT_DELAY:
+        raise SettingsError(f"repeat delay must be {MIN_REPEAT_DELAY}..{MAX_REPEAT_DELAY} ms")
+    if repeat_rate is not None and not MIN_REPEAT_RATE <= repeat_rate <= MAX_REPEAT_RATE:
+        raise SettingsError(f"repeat rate must be {MIN_REPEAT_RATE}..{MAX_REPEAT_RATE} chars/s")
+    if numlock is not None and numlock not in (0, 1, 2):
+        raise SettingsError("numlock must be 0 (on), 1 (off) or 2 (unchanged)")
+
+
+def apply_keyboard(
+    repeat_delay: int | None = None,
+    repeat_rate: int | None = None,
+    numlock: int | None = None,
+    layout: int | None = None,
+    dbus: Any | None = None,
+) -> dict[str, Any]:
+    validate_keyboard(repeat_delay, repeat_rate, numlock)
+    adapter = dbus
+    if layout is not None:
+        adapter = adapter or get_dbus()
+        layouts, _ = read_layouts(adapter)
+        if not 0 <= layout < len(layouts):
+            raise SettingsError("layout index is not in the installed layout list")
+    path = config_path(KCMINPUTRC)
+    updates: list[tuple[str, str, str]] = []
+    if repeat_delay is not None:
+        updates.append(("Keyboard", "RepeatDelay", str(repeat_delay)))
+    if repeat_rate is not None:
+        updates.append(("Keyboard", "RepeatRate", str(repeat_rate)))
+    if numlock is not None:
+        # KWin applies NumLock on startup/session initialization (0=on, 1=off, 2=unchanged),
+        # while RepeatDelay and RepeatRate reload live on KConfig change notification.
+        updates.append(("Keyboard", "NumLock", str(numlock)))
+    if updates:
+        write_config_values(path, updates)
+        adapter = _notify_kconfig_and_reconfigure(
+            KCMINPUTRC,
+            "Keyboard",
+            [key for _, key, _ in updates],
+            dbus=adapter,
+        )
+    if layout is not None and adapter is not None:
+        adapter.call(KEYBOARD_SERVICE, LAYOUTS_PATH, LAYOUTS_IFACE, "setLayout", adapter.uint(layout))
+    return read_keyboard(adapter)
+
+
+# -- cursor ------------------------------------------------------------------
+
+
+def _parse_cursor_themes(output: str) -> list[dict[str, str]]:
+    themes = []
+    for line in output.splitlines():
+        match = re.match(r"^\s*\*\s*(.+?)\s*(?:\[([^\]]+)\])?\s*(?:\(.*\))?\s*$", line)
+        if not match:
+            continue
+        display = match.group(1).strip()
+        name = (match.group(2) or display).strip()
+        if name:
+            themes.append({"name": name, "displayName": display})
+    return themes
+
+
+def _icon_roots() -> list[Path]:
+    roots = [
+        Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "icons",
+        Path.home() / ".icons",
+    ]
+    for entry in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":"):
+        if entry:
+            roots.append(Path(entry) / "icons")
+    return roots
+
+
+def _themes_from_icon_dirs() -> list[dict[str, str]]:
+    found: dict[str, str] = {}
+    for icons in _icon_roots():
+        if not icons.is_dir():
+            continue
+        for theme in icons.iterdir():
+            if (theme / "cursors").is_dir() and theme.name not in found:
+                found[theme.name] = theme.name.replace("_", " ")
+    return [{"name": name, "displayName": display} for name, display in sorted(found.items())]
+
+
+def _xcursor_sizes(cursor_file: Path) -> set[int]:
+    try:
+        data = cursor_file.read_bytes()
+    except OSError:
+        return set()
+    if len(data) < 16:
+        return set()
+    magic, header_size, _version, ntoc = struct.unpack_from("<4sIII", data, 0)
+    if magic != XCURSOR_MAGIC or header_size < 16:
+        return set()
+    sizes: set[int] = set()
+    for index in range(ntoc):
+        offset = header_size + index * 12
+        if offset + 12 > len(data):
+            break
+        chunk_type, subtype, _pos = struct.unpack_from("<III", data, offset)
+        if chunk_type == XCURSOR_IMAGE_TYPE and subtype > 0:
+            sizes.add(subtype)
+    return sizes
+
+
+def _parse_available_sizes_from_cli(theme: str, output: str) -> set[int] | None:
+    for line in output.splitlines():
+        if f"[{theme}]" not in line and not line.strip().startswith(f"* {theme}"):
+            continue
+        match = re.search(r"Available sizes:\s*([0-9,\s]+)", line)
+        if match:
+            sizes = {_to_int(part, 0) for part in match.group(1).split(",")}
+            sizes.discard(0)
+            if sizes:
+                return sizes
+    return None
+
+
+def cursor_theme_available_sizes(theme: str, list_output: str = "") -> set[int]:
+    """Return allowed cursor sizes for theme, or standard sizes if unenumerable."""
+    for icons in _icon_roots():
+        theme_dir = icons / theme
+        if not theme_dir.is_dir():
+            continue
+        if (theme_dir / "cursors_scalable").is_dir():
+            return set(STANDARD_CURSOR_SIZES)
+        cursors_dir = theme_dir / "cursors"
+        if cursors_dir.is_dir():
+            left_ptr = cursors_dir / "left_ptr"
+            if left_ptr.is_file():
+                sizes = _xcursor_sizes(left_ptr)
+                if sizes:
+                    return sizes
+            for candidate in sorted(cursors_dir.iterdir()):
+                if candidate.is_file():
+                    sizes = _xcursor_sizes(candidate)
+                    if sizes:
+                        return sizes
+        index_sizes = read_config_value(theme_dir / "index.theme", "Icon Theme", "Sizes")
+        if index_sizes:
+            parsed = {_to_int(part, 0) for part in index_sizes.split(",")}
+            parsed.discard(0)
+            if parsed:
+                return parsed
+    cli_sizes = _parse_available_sizes_from_cli(theme, list_output)
+    if cli_sizes:
+        return cli_sizes
+    return set(STANDARD_CURSOR_SIZES)
+
+
+def _list_cursor_themes_with_output() -> tuple[list[dict[str, str]], str]:
+    executable = shutil.which("plasma-apply-cursortheme")
+    if executable:
+        # plasma-apply-cursortheme aborts (SIGABRT) in headless/virtual
+        # sessions when it tries to open the live Wayland display. Listing
+        # themes is pure QtCore, so force the offscreen platform plugin.
+        env = dict(os.environ)
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        result = run_command([executable, "--list-themes"], env=env)
+        if result.returncode == 0:
+            themes = _parse_cursor_themes(result.stdout)
+            if themes:
+                return themes, result.stdout
+    return _themes_from_icon_dirs(), ""
+
+
+def list_cursor_themes() -> list[dict[str, str]]:
+    themes, _ = _list_cursor_themes_with_output()
+    return themes
+
+
+def read_cursor() -> dict[str, Any]:
+    """Read cursor theme/size and the installed themes. Never writes."""
+    path = config_path(KCMINPUTRC)
+    return {
+        "theme": read_config_value(path, "Mouse", "cursorTheme", DEFAULT_CURSOR_THEME),
+        "size": _to_int(read_config_value(path, "Mouse", "cursorSize"), DEFAULT_CURSOR_SIZE),
+        "themes": list_cursor_themes(),
+    }
+
+
+def validate_cursor(theme: str, size: int) -> None:
+    if not CURSOR_THEME_RE.match(theme):
+        raise SettingsError("cursor theme name is not in the allowlisted format")
+    if not MIN_CURSOR_SIZE <= size <= MAX_CURSOR_SIZE or size % CURSOR_SIZE_STEP != 0:
+        raise SettingsError(
+            f"cursor size must be an even {MIN_CURSOR_SIZE}..{MAX_CURSOR_SIZE}"
+        )
+
+
+def apply_cursor(theme: str, size: int, dbus: Any | None = None) -> dict[str, Any]:
+    validate_cursor(theme, size)
+    themes, list_output = _list_cursor_themes_with_output()
+    installed = {item["name"] for item in themes}
+    if theme not in installed:
+        raise SettingsError("cursor theme is not installed")
+    available_sizes = cursor_theme_available_sizes(theme, list_output)
+    if size not in available_sizes:
+        allowed = ", ".join(str(item) for item in sorted(available_sizes))
+        raise SettingsError(
+            f"cursor size {size} is not available for theme {theme} (available: {allowed})"
+        )
+    executable = shutil.which("plasma-apply-cursortheme")
+    if not executable:
+        raise SettingsError("plasma-apply-cursortheme is not available")
+    result = run_command([executable, "--size", str(size), theme])
+    if result.returncode != 0:
+        message = (result.stderr or result.stdout or "").strip() or f"exit {result.returncode}"
+        raise SettingsError("plasma-apply-cursortheme failed: " + message)
+    # plasma-apply-cursortheme exits 0 without applying when the requested theme
+    # is already active, and does not always write cursorSize; persist both keys
+    # atomically and notify KConfig/KWin so size-only changes apply live.
+    write_config_values(
+        config_path(KCMINPUTRC),
+        [("Mouse", "cursorTheme", theme), ("Mouse", "cursorSize", str(size))],
+    )
+    _notify_kconfig_and_reconfigure(
+        KCMINPUTRC,
+        "Mouse",
+        ["cursorTheme", "cursorSize"],
+        dbus=dbus,
+    )
+    return read_cursor()
+
+
+# -- pointer devices (mouse & touchpad) --------------------------------------
+
+
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in ("true", "1", "yes", "on"):
+        return True
+    if text in ("false", "0", "no", "off", ""):
+        return False
+    return default
+
+
+def _parse_float(value: Any, default: float) -> float:
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+    return result if math.isfinite(result) else default
+
+
+def _format_float(value: float) -> str:
+    text = f"{float(value):.4f}".rstrip("0").rstrip(".")
+    return text if text not in ("", "-0") else "0"
+
+
+def _clamp(value: float, minimum: float, maximum: float) -> float:
+    return max(minimum, min(maximum, value))
+
+
+def _device_sys_name(entry: Any) -> str:
+    """Accept a sysName string or a full /org/kde/KWin/InputDevice/<sys> path."""
+    if isinstance(entry, dict):
+        raw = entry.get("sysName") or entry.get("name") or entry.get("path") or ""
+    elif isinstance(entry, (tuple, list)):
+        raw = entry[0] if entry else ""
+    else:
+        raw = entry
+    text = str(raw).strip()
+    if "/" in text:
+        text = text.rstrip("/").rsplit("/", 1)[-1]
+    return text
+
+
+def list_pointer_sys_names(adapter: Any) -> list[str]:
+    names: list[str] = []
+    try:
+        raw = adapter.call(
+            KWIN_SERVICE,
+            INPUT_DEVICE_MANAGER_PATH,
+            INPUT_DEVICE_MANAGER_IFACE,
+            "ListPointers",
+        )
+        for entry in raw or []:
+            name = _device_sys_name(entry)
+            if name and SYS_NAME_RE.fullmatch(name) and name not in names:
+                names.append(name)
+        return names
+    except Exception:
+        # KWin < 6.6 lacks ListPointers; fall back to devicesSysNames filtered
+        # by each device's `pointer` property.
+        all_raw = adapter.get_property(
+            KWIN_SERVICE,
+            INPUT_DEVICE_MANAGER_PATH,
+            INPUT_DEVICE_MANAGER_IFACE,
+            "devicesSysNames",
+        )
+        for entry in all_raw or []:
+            name = _device_sys_name(entry)
+            if not name or not SYS_NAME_RE.fullmatch(name) or name in names:
+                continue
+            path = f"{INPUT_DEVICE_MANAGER_PATH}/{name}"
+            try:
+                is_ptr = _parse_bool(
+                    adapter.get_property(KWIN_SERVICE, path, INPUT_DEVICE_IFACE, "pointer"),
+                    False,
+                )
+            except Exception:
+                is_ptr = False
+            if is_ptr:
+                names.append(name)
+        return names
+
+
+def _read_pointer_device(adapter: Any, sys_name: str) -> dict[str, Any]:
+    path = f"{INPUT_DEVICE_MANAGER_PATH}/{sys_name}"
+
+    def prop(name: str, default: Any = None) -> Any:
+        try:
+            return adapter.get_property(KWIN_SERVICE, path, INPUT_DEVICE_IFACE, name)
+        except Exception:
+            return default
+
+    device: dict[str, Any] = {
+        "sysName": sys_name,
+        "name": str(prop("name", sys_name) or sys_name),
+        "vendor": _to_int(prop("vendor", 0), 0),
+        "product": _to_int(prop("product", 0), 0),
+        "touchpad": _parse_bool(prop("touchpad"), False),
+        "pointerAcceleration": round(
+            _clamp(
+                _parse_float(prop("pointerAcceleration", 0.0), 0.0),
+                MIN_POINTER_ACCEL,
+                MAX_POINTER_ACCEL,
+            ),
+            3,
+        ),
+        "pointerAccelerationProfileFlat": _parse_bool(
+            prop("pointerAccelerationProfileFlat"), False
+        ),
+        "naturalScroll": _parse_bool(prop("naturalScroll"), False),
+        "leftHanded": _parse_bool(prop("leftHanded"), False),
+        "isVirtual": _parse_bool(prop("isVirtual"), False),
+    }
+    if device["touchpad"]:
+        device["tapToClick"] = _parse_bool(prop("tapToClick"), False)
+        device["disableWhileTyping"] = _parse_bool(prop("disableWhileTyping"), False)
+    return device
+
+
+def read_pointer(dbus: Any | None = None) -> dict[str, Any]:
+    """Read pointer devices. Never writes."""
+    try:
+        adapter = dbus or get_dbus()
+        names = list_pointer_sys_names(adapter)
+        devices = [_read_pointer_device(adapter, name) for name in names]
+    except Exception:
+        return {"devices": [], "source": "unavailable"}
+    physical = [device for device in devices if not device["isVirtual"]]
+    if physical:
+        devices = physical
+    return {"devices": devices, "source": "dbus"}
+
+
+def _escape_kconfig_group_segment(text: str) -> str:
+    return (
+        text.replace("\\", "\\\\")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+        .replace("[", "\\x5b")
+        .replace("]", "\\x5d")
+    )
+
+
+def _pointer_config_group(device: dict[str, Any]) -> str:
+    # KDE writes [Libinput][<vendor>][<product>][<name>] and KConfig treats the
+    # text inside the outer brackets as the group name, so it keeps the inner
+    # separators but not the closing bracket.
+    safe_name = _escape_kconfig_group_segment(str(device["name"]))
+    return (
+        f"Libinput][{device['vendor']}][{device['product']}]"
+        f"[{safe_name}"
+    )
+
+
+def validate_pointer(sys_name: str | None, accel: float | None) -> None:
+    if not sys_name or not SYS_NAME_RE.fullmatch(sys_name):
+        raise SettingsError("pointer device name is not in the allowlisted format")
+    if accel is not None and (not math.isfinite(accel) or not MIN_POINTER_ACCEL <= accel <= MAX_POINTER_ACCEL):
+        raise SettingsError(
+            f"pointer acceleration must be between {MIN_POINTER_ACCEL:.1f} and {MAX_POINTER_ACCEL:.1f}"
+        )
+
+
+def apply_pointer(
+    device: str,
+    accel: float | None = None,
+    flat: bool | None = None,
+    natural_scroll: bool | None = None,
+    left_handed: bool | None = None,
+    tap_to_click: bool | None = None,
+    disable_while_typing: bool | None = None,
+    dbus: Any | None = None,
+) -> dict[str, Any]:
+    validate_pointer(device, accel)
+    adapter = dbus or get_dbus()
+    names = list_pointer_sys_names(adapter)
+    # Strict: never trust a caller-provided path, only the live device list.
+    if device not in names:
+        raise SettingsError("pointer device is not connected")
+    current = _read_pointer_device(adapter, device)
+    if (tap_to_click is not None or disable_while_typing is not None) and not current["touchpad"]:
+        raise SettingsError("tap-to-click and disable-while-typing need a touchpad")
+
+    path = f"{INPUT_DEVICE_MANAGER_PATH}/{device}"
+    live: list[tuple[str, Any]] = []
+    updates: list[tuple[str, str, str]] = []
+    group = _pointer_config_group(current)
+
+    if accel is not None:
+        live.append(("pointerAcceleration", float(accel)))
+        updates.append((group, "PointerAcceleration", _format_float(accel)))
+    if flat is not None:
+        live.append(("pointerAccelerationProfileFlat", bool(flat)))
+        updates.append((group, "PointerAccelerationProfile", "1" if flat else "2"))
+    if natural_scroll is not None:
+        live.append(("naturalScroll", bool(natural_scroll)))
+        updates.append((group, "NaturalScroll", "true" if natural_scroll else "false"))
+    if left_handed is not None:
+        live.append(("leftHanded", bool(left_handed)))
+        updates.append((group, "LeftHanded", "true" if left_handed else "false"))
+    if tap_to_click is not None:
+        live.append(("tapToClick", bool(tap_to_click)))
+        updates.append((group, "TapToClick", "true" if tap_to_click else "false"))
+    if disable_while_typing is not None:
+        live.append(("disableWhileTyping", bool(disable_while_typing)))
+        updates.append(
+            (group, "DisableWhileTyping", "true" if disable_while_typing else "false")
+        )
+
+    for name, value in live:
+        try:
+            adapter.set_property(KWIN_SERVICE, path, INPUT_DEVICE_IFACE, name, value)
+        except Exception as error:
+            raise SettingsError(f"cannot apply {name} on {device}: {error}") from error
+    if updates:
+        write_config_values(config_path(KCMINPUTRC), updates)
+        _notify_kconfig_and_reconfigure(
+            KCMINPUTRC,
+            group,
+            [key for _, key, _ in updates],
+            dbus=adapter,
+        )
+    return read_pointer(adapter)
+
+
+# -- desktop effects & appearance --------------------------------------------
+
+
+def _effects_blur_loaded(adapter: Any | None) -> bool | None:
+    if adapter is None:
+        return None
+    try:
+        return bool(
+            adapter.call(KWIN_SERVICE, EFFECTS_PATH, EFFECTS_IFACE, "isEffectLoaded", "blur")
+        )
+    except Exception:
+        return None
+
+
+def read_effects(dbus: Any | None = None) -> dict[str, Any]:
+    """Read blur, animation speed and border size. Never writes."""
+    adapter = dbus
+    if adapter is None:
+        try:
+            adapter = get_dbus()
+        except SettingsError:
+            adapter = None
+    kwinrc = config_path(KWINRC)
+
+    blur = _effects_blur_loaded(adapter)
+    if blur is None:
+        blur = _parse_bool(read_config_value(kwinrc, "Plugins", "blurEnabled"), True)
+
+    animation_speed = _clamp(
+        _parse_float(
+            read_config_value(config_path(KDEGLOBALS), "KDE", "AnimationDurationFactor"),
+            DEFAULT_ANIMATION_SPEED,
+        ),
+        MIN_ANIMATION_SPEED,
+        MAX_ANIMATION_SPEED,
+    )
+
+    border_size_auto = _parse_bool(
+        read_config_value(kwinrc, "org.kde.kdecoration2", "BorderSizeAuto"),
+        True,
+    )
+    border_size = read_config_value(kwinrc, "org.kde.kdecoration2", "BorderSize")
+    if border_size not in BORDER_SIZES:
+        border_size = DEFAULT_BORDER_SIZE
+
+    return {
+        "blurEnabled": blur,
+        "animationSpeed": round(animation_speed, 3),
+        "borderSize": border_size,
+        "borderSizeAuto": border_size_auto,
+    }
+
+
+def validate_effects(
+    animation_speed: float | None,
+    border_size: str | None,
+) -> None:
+    if animation_speed is not None and (
+        not math.isfinite(animation_speed)
+        or not MIN_ANIMATION_SPEED <= animation_speed <= MAX_ANIMATION_SPEED
+    ):
+        raise SettingsError(
+            f"animation speed must be between {MIN_ANIMATION_SPEED:.1f} and {MAX_ANIMATION_SPEED:.1f}"
+        )
+    if border_size is not None and border_size not in BORDER_SIZES:
+        raise SettingsError("border size is not one of: " + ", ".join(BORDER_SIZES))
+
+
+def _notify_config(
+    adapter: Any,
+    resource: str,
+    group: str,
+    keys: Sequence[str],
+) -> None:
+    if not keys:
+        return
+    try:
+        adapter.notify_config_changed(resource, group, list(keys))
+    except Exception:
+        pass
+
+
+def _reconfigure(adapter: Any) -> None:
+    try:
+        adapter.call(KWIN_SERVICE, KWIN_PATH, KWIN_SERVICE, "reconfigure")
+    except Exception:
+        pass
+
+
+def apply_effects(
+    blur: bool | None = None,
+    animation_speed: float | None = None,
+    border_size: str | None = None,
+    dbus: Any | None = None,
+) -> dict[str, Any]:
+    validate_effects(animation_speed, border_size)
+    adapter = dbus
+    if adapter is None:
+        try:
+            adapter = get_dbus()
+        except SettingsError:
+            adapter = None
+
+    kwin_updates: list[tuple[str, str, str]] = []
+    if blur is not None:
+        kwin_updates.append(("Plugins", "blurEnabled", "true" if blur else "false"))
+    if border_size is not None:
+        kwin_updates.append(("org.kde.kdecoration2", "BorderSizeAuto", "false"))
+        kwin_updates.append(("org.kde.kdecoration2", "BorderSize", border_size))
+    if kwin_updates:
+        write_config_values(config_path(KWINRC), kwin_updates)
+
+    kde_updates: list[tuple[str, str, str]] = []
+    if animation_speed is not None:
+        kde_updates.append(("KDE", "AnimationDurationFactor", _format_float(animation_speed)))
+        write_config_values(config_path(KDEGLOBALS), kde_updates)
+
+    if adapter is not None:
+        blur_live_error: str | None = None
+        if blur is not None:
+            try:
+                result = adapter.call(
+                    KWIN_SERVICE,
+                    EFFECTS_PATH,
+                    EFFECTS_IFACE,
+                    "loadEffect" if blur else "unloadEffect",
+                    "blur",
+                )
+                if blur and result is False:
+                    blur_live_error = "blur saved to config but KWin could not load the effect live"
+            except Exception as error:
+                blur_live_error = f"blur saved to config but live update failed: {error}"
+        for group in ("Plugins", "org.kde.kdecoration2"):
+            _notify_config(
+                adapter,
+                KWINRC,
+                group,
+                [key for update_group, key, _ in kwin_updates if update_group == group],
+            )
+        _notify_config(
+            adapter,
+            KDEGLOBALS,
+            "KDE",
+            [key for _, key, _ in kde_updates],
+        )
+        _reconfigure(adapter)
+        if blur_live_error is not None:
+            raise SettingsError(blur_live_error)
+    return read_effects(adapter)
+
+
+# -- night light -------------------------------------------------------------
+
+
+def read_night_light(dbus: Any | None = None) -> dict[str, Any]:
+    """Read KWin Night Light config and live state. Never writes."""
+    path = config_path(KWINRC)
+    adapter = dbus
+    if adapter is None:
+        try:
+            adapter = get_dbus()
+        except SettingsError:
+            adapter = None
+
+    mode = read_config_value(path, "NightColor", "Mode")
+    if mode not in NIGHT_LIGHT_MODES:
+        mode = DEFAULT_NIGHT_LIGHT_MODE
+
+    raw_active = read_config_value(path, "NightColor", "Active")
+    if raw_active is not None:
+        active = _parse_bool(raw_active, False)
+    else:
+        active = False
+
+    night_temperature = _to_int(
+        read_config_value(path, "NightColor", "NightTemperature"),
+        DEFAULT_NIGHT_TEMPERATURE,
+    )
+    day_temperature = _to_int(
+        read_config_value(path, "NightColor", "DayTemperature"),
+        DEFAULT_DAY_TEMPERATURE,
+    )
+    night_temperature = int(
+        _clamp(night_temperature, MIN_NIGHT_TEMPERATURE, MAX_NIGHT_TEMPERATURE)
+    )
+    day_temperature = int(
+        _clamp(day_temperature, MIN_DAY_TEMPERATURE, MAX_DAY_TEMPERATURE)
+    )
+
+    available = False
+    running = False
+    current_temperature = 0
+    if adapter is not None:
+        def prop(name: str, default: Any = 0) -> Any:
+            try:
+                return adapter.get_property(
+                    KWIN_SERVICE, NIGHT_LIGHT_PATH, NIGHT_LIGHT_IFACE, name
+                )
+            except Exception:
+                return default
+
+        available = _parse_bool(prop("available"), False)
+        running = _parse_bool(prop("running"), False)
+        current_temperature = _to_int(prop("currentTemperature"), 0)
+        if raw_active is None:
+            active = _parse_bool(prop("enabled"), False)
+
+    return {
+        "available": available,
+        "active": active,
+        "mode": mode,
+        "nightTemperature": night_temperature,
+        "dayTemperature": day_temperature,
+        "running": running,
+        "currentTemperature": current_temperature,
+    }
+
+
+def validate_night_light(
+    mode: str | None,
+    night_temperature: int | None,
+    day_temperature: int | None,
+) -> None:
+    if mode is not None and mode not in NIGHT_LIGHT_MODES:
+        raise SettingsError(
+            "night light mode must be one of: " + ", ".join(NIGHT_LIGHT_MODES)
+        )
+    if night_temperature is not None and not (
+        MIN_NIGHT_TEMPERATURE <= night_temperature <= MAX_NIGHT_TEMPERATURE
+    ):
+        raise SettingsError(
+            f"night temperature must be {MIN_NIGHT_TEMPERATURE}..{MAX_NIGHT_TEMPERATURE} K"
+        )
+    if day_temperature is not None and not (
+        MIN_DAY_TEMPERATURE <= day_temperature <= MAX_DAY_TEMPERATURE
+    ):
+        raise SettingsError(
+            f"day temperature must be {MIN_DAY_TEMPERATURE}..{MAX_DAY_TEMPERATURE} K"
+        )
+
+
+def apply_night_light(
+    active: bool | None = None,
+    mode: str | None = None,
+    night_temperature: int | None = None,
+    day_temperature: int | None = None,
+    dbus: Any | None = None,
+) -> dict[str, Any]:
+    validate_night_light(mode, night_temperature, day_temperature)
+    updates: list[tuple[str, str, str]] = []
+    if active is not None:
+        updates.append(("NightColor", "Active", "true" if active else "false"))
+    if mode is not None:
+        updates.append(("NightColor", "Mode", mode))
+    if night_temperature is not None:
+        updates.append(("NightColor", "NightTemperature", str(night_temperature)))
+    if day_temperature is not None:
+        updates.append(("NightColor", "DayTemperature", str(day_temperature)))
+    if updates:
+        write_config_values(config_path(KWINRC), updates)
+
+    adapter = dbus
+    if adapter is None:
+        try:
+            adapter = get_dbus()
+        except SettingsError:
+            adapter = None
+    if adapter is not None:
+        _notify_config(adapter, KWINRC, "NightColor", [key for _, key, _ in updates])
+        _reconfigure(adapter)
+    return read_night_light(adapter)
+
+
+# -- idle lock ---------------------------------------------------------------
+
+
+def _get_optional_dbus(dbus: Any | None) -> Any | None:
+    """Return the injected adapter or a best-effort session bus, else None."""
+    adapter = dbus
+    if adapter is not None:
+        return adapter
+    try:
+        return get_dbus()
+    except SettingsError:
+        return None
+
+
+def read_idle_lock(dbus: Any | None = None) -> dict[str, Any]:
+    """Read KScreenLocker autolock, lock-on-resume and timeout. Never writes."""
+    path = config_path(KSCREENLOCKERRC)
+    raw_timeout = read_config_value(path, "Daemon", "Timeout")
+    parsed_timeout = _clamp(
+        _parse_float(raw_timeout, float(DEFAULT_IDLE_TIMEOUT)),
+        float(MIN_IDLE_TIMEOUT),
+        float(MAX_IDLE_TIMEOUT),
+    )
+    timeout: int | float = (
+        int(parsed_timeout) if parsed_timeout.is_integer() else round(parsed_timeout, 2)
+    )
+    return {
+        "autolock": _parse_bool(
+            read_config_value(path, "Daemon", "Autolock"), DEFAULT_AUTOLOCK
+        ),
+        "lockOnResume": _parse_bool(
+            read_config_value(path, "Daemon", "LockOnResume"), DEFAULT_LOCK_ON_RESUME
+        ),
+        "timeoutMinutes": timeout,
+    }
+
+
+def validate_idle_lock(
+    autolock: bool | None,
+    lock_on_resume: bool | None,
+    timeout_minutes: int | None,
+) -> None:
+    for name, value in (("autolock", autolock), ("lock on resume", lock_on_resume)):
+        if value is not None and not isinstance(value, bool):
+            raise SettingsError(f"{name} must be true or false")
+    if timeout_minutes is not None and not (
+        MIN_IDLE_TIMEOUT <= timeout_minutes <= MAX_IDLE_TIMEOUT
+    ):
+        raise SettingsError(
+            f"idle timeout must be {MIN_IDLE_TIMEOUT}..{MAX_IDLE_TIMEOUT} minutes"
+        )
+
+
+def apply_idle_lock(
+    autolock: bool | None = None,
+    lock_on_resume: bool | None = None,
+    timeout_minutes: int | None = None,
+    dbus: Any | None = None,
+) -> dict[str, Any]:
+    """Persist KScreenLocker idle settings and ask the locker to reconfigure."""
+    validate_idle_lock(autolock, lock_on_resume, timeout_minutes)
+    updates: list[tuple[str, str, str]] = []
+    if autolock is not None:
+        updates.append(("Daemon", "Autolock", "true" if autolock else "false"))
+    if lock_on_resume is not None:
+        updates.append(("Daemon", "LockOnResume", "true" if lock_on_resume else "false"))
+    if timeout_minutes is not None:
+        updates.append(("Daemon", "Timeout", str(timeout_minutes)))
+    if updates:
+        write_config_values(config_path(KSCREENLOCKERRC), updates)
+
+    adapter = _get_optional_dbus(dbus)
+    if adapter is not None:
+        _notify_config(adapter, KSCREENLOCKERRC, "Daemon", [key for _, key, _ in updates])
+        # KScreenLocker has no public reload method; its configure slot re-reads
+        # the config. Best-effort only: the config write is the source of truth.
+        try:
+            adapter.call(
+                SCREENSAVER_SERVICE, SCREENSAVER_PATH, SCREENSAVER_IFACE, "configure"
+            )
+        except Exception:
+            pass
+    return read_idle_lock(adapter)
+
+
+# -- power -------------------------------------------------------------------
+
+
+def _power_profile_value(adapter: Any, name: str) -> Any | None:
+    """Read a PowerProfile value exposed as a property on new PowerDevil and a
+    method on older versions. Returns None when the service is unavailable."""
+    try:
+        return adapter.get_property(POWER_SERVICE, POWER_PROFILE_PATH, POWER_PROFILE_IFACE, name)
+    except Exception:
+        pass
+    try:
+        return adapter.call(POWER_SERVICE, POWER_PROFILE_PATH, POWER_PROFILE_IFACE, name)
+    except Exception:
+        return None
+
+
+def _power_state(adapter: Any) -> str:
+    try:
+        value = adapter.get_property(
+            POWER_SERVICE, POWER_MANAGEMENT_PATH, POWER_MANAGEMENT_IFACE, "currentProfile"
+        )
+    except Exception:
+        try:
+            value = adapter.call(
+                POWER_SERVICE, POWER_MANAGEMENT_PATH, POWER_MANAGEMENT_IFACE, "currentProfile"
+            )
+        except Exception:
+            return "AC"
+    text = str(value).strip()
+    return text or "AC"
+
+
+def read_power(dbus: Any | None = None) -> dict[str, Any]:
+    """Read the live power profile and PowerDevil AC suspend settings. Never writes."""
+    path = config_path(POWERDEVILRC)
+    suspend_group = "AC][SuspendSession"
+    shutdown_group = "AC][SuspendAndShutdown"
+    raw_action = read_config_value(path, shutdown_group, "AutoSuspendAction")
+    action = _to_int(raw_action, DEFAULT_AC_SUSPEND_ACTION)
+    if action not in AC_SUSPEND_ACTIONS:
+        action = DEFAULT_AC_SUSPEND_ACTION
+
+    raw_sec = read_config_value(path, shutdown_group, "AutoSuspendIdleTimeoutSec")
+    if raw_sec is not None:
+        minutes = int(round(max(0, _to_int(raw_sec, 0)) / SUSPEND_SEC_PER_MINUTE))
+    else:
+        raw_legacy_ms = read_config_value(path, suspend_group, "idleTime")
+        if raw_legacy_ms is not None:
+            minutes = int(round(max(0, _to_int(raw_legacy_ms, 0)) / SUSPEND_MS_PER_MINUTE))
+        else:
+            minutes = 0 if (raw_action is not None and action == 0) else DEFAULT_AC_SUSPEND_MINUTES
+    minutes = max(MIN_AC_SUSPEND_MINUTES, min(MAX_AC_SUSPEND_MINUTES, minutes))
+
+    adapter = _get_optional_dbus(dbus)
+    current_profile = ""
+    profile_choices: list[str] = []
+    power_state = "AC"
+    if adapter is not None:
+        current_value = _power_profile_value(adapter, "currentProfile")
+        if current_value is not None:
+            current_profile = str(current_value)
+        choices_value = _power_profile_value(adapter, "profileChoices")
+        if choices_value is not None:
+            try:
+                profile_choices = [str(item) for item in choices_value if str(item)]
+            except TypeError:
+                profile_choices = []
+        power_state = _power_state(adapter)
+
+    return {
+        "currentProfile": current_profile,
+        "profileChoices": profile_choices,
+        "powerState": power_state,
+        "acSuspendMinutes": minutes,
+        "acSuspendAction": action,
+    }
+
+
+def validate_power(
+    profile: str | None,
+    ac_suspend_minutes: int | None,
+    ac_suspend_action: int | None,
+    profile_choices: Sequence[str] = (),
+) -> None:
+    if ac_suspend_minutes is not None and not (
+        MIN_AC_SUSPEND_MINUTES <= ac_suspend_minutes <= MAX_AC_SUSPEND_MINUTES
+    ):
+        raise SettingsError(
+            f"AC suspend time must be {MIN_AC_SUSPEND_MINUTES}..{MAX_AC_SUSPEND_MINUTES} minutes"
+        )
+    if ac_suspend_action is not None and ac_suspend_action not in AC_SUSPEND_ACTIONS:
+        allowed = ", ".join(str(item) for item in AC_SUSPEND_ACTIONS)
+        raise SettingsError(f"AC suspend action must be one of: {allowed}")
+    if profile is not None:
+        choices = [str(item) for item in profile_choices if str(item)]
+        if not choices:
+            raise SettingsError("power profile is unavailable")
+        if profile not in choices:
+            raise SettingsError(
+                "power profile is not one of: " + ", ".join(choices)
+            )
+
+
+def apply_power(
+    profile: str | None = None,
+    ac_suspend_minutes: int | None = None,
+    ac_suspend_action: int | None = None,
+    dbus: Any | None = None,
+) -> dict[str, Any]:
+    """Apply the live power profile and persist the PowerDevil AC suspend policy."""
+    adapter = _get_optional_dbus(dbus)
+    profile_choices: list[str] = []
+    if profile is not None:
+        if adapter is None:
+            raise SettingsError("power profile is unavailable")
+        choices_value = _power_profile_value(adapter, "profileChoices")
+        if choices_value is not None:
+            try:
+                profile_choices = [str(item) for item in choices_value if str(item)]
+            except TypeError:
+                profile_choices = []
+    validate_power(
+        profile, ac_suspend_minutes, ac_suspend_action, profile_choices
+    )
+
+    shutdown_group = "AC][SuspendAndShutdown"
+    updates: list[tuple[str, str, str]] = []
+    if ac_suspend_minutes is not None:
+        updates.append(
+            (shutdown_group, "AutoSuspendIdleTimeoutSec", str(ac_suspend_minutes * SUSPEND_SEC_PER_MINUTE))
+        )
+    if ac_suspend_action is not None:
+        updates.append((shutdown_group, "AutoSuspendAction", str(ac_suspend_action)))
+
+    if adapter is not None and profile is not None:
+        try:
+            adapter.call(
+                POWER_SERVICE, POWER_PROFILE_PATH, POWER_PROFILE_IFACE, "setProfile", profile
+            )
+        except Exception as error:
+            raise SettingsError(f"cannot set power profile: {error}") from error
+
+    if updates:
+        write_config_values(config_path(POWERDEVILRC), updates)
+
+    if adapter is not None and updates:
+        _notify_config(
+            adapter,
+            POWERDEVILRC,
+            shutdown_group,
+            [key for _, key, _ in updates],
+        )
+        try:
+            adapter.call(
+                POWER_SERVICE,
+                POWER_MANAGEMENT_PATH,
+                POWER_MANAGEMENT_IFACE,
+                "reparseConfiguration",
+            )
+            adapter.call(
+                POWER_SERVICE,
+                POWER_MANAGEMENT_PATH,
+                POWER_MANAGEMENT_IFACE,
+                "refreshStatus",
+            )
+        except Exception as error:
+            raise SettingsError(
+                f"power policy saved to config but PowerDevil reload failed: {error}"
+            ) from error
+    return read_power(adapter)
+
+
+# -- displays ----------------------------------------------------------------
+
+
+def _display_mode_entries(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return deduplicated modes sorted by resolution/refresh, highest first."""
+    raw_modes = entry.get("modes")
+    if not isinstance(raw_modes, list):
+        return []
+    unique: dict[str, dict[str, Any]] = {}
+    for mode in raw_modes:
+        if not isinstance(mode, dict):
+            continue
+        mode_id = str(mode.get("id") or "")
+        if not mode_id or mode_id in unique:
+            continue
+        size = mode.get("size") if isinstance(mode.get("size"), dict) else {}
+        unique[mode_id] = {
+            "id": mode_id,
+            "width": _to_int(size.get("width"), 0),
+            "height": _to_int(size.get("height"), 0),
+            "refreshRate": round(_parse_float(mode.get("refreshRate"), 0.0), 3),
+        }
+    return sorted(
+        unique.values(),
+        key=lambda mode: (mode["width"], mode["height"], mode["refreshRate"]),
+        reverse=True,
+    )
+
+
+def _display_position(entry: dict[str, Any]) -> tuple[int, int]:
+    """Read the global output origin from `geometry` or `pos` (KWin JSON)."""
+    for key in ("geometry", "pos"):
+        position = entry.get(key)
+        if isinstance(position, dict) and ("x" in position or "y" in position):
+            return _to_int(position.get("x"), 0), _to_int(position.get("y"), 0)
+    return 0, 0
+
+
+def _parse_display_output(entry: dict[str, Any]) -> dict[str, Any]:
+    width = 0
+    height = 0
+    refresh_rate = 0.0
+    current_mode_id = str(entry.get("currentModeId") or "")
+    modes = _display_mode_entries(entry)
+    if current_mode_id:
+        for mode in modes:
+            if mode["id"] != current_mode_id:
+                continue
+            width = mode["width"]
+            height = mode["height"]
+            refresh_rate = mode["refreshRate"]
+            break
+    x, y = _display_position(entry)
+    if (width == 0 or height == 0) and _parse_bool(entry.get("enabled"), False):
+        size = entry.get("size")
+        if not isinstance(size, dict):
+            geometry = entry.get("geometry")
+            size = geometry if isinstance(geometry, dict) else None
+        if isinstance(size, dict):
+            width = _to_int(size.get("width"), width)
+            height = _to_int(size.get("height"), height)
+    raw_brightness = entry.get("brightness")
+    brightness: float | None = None
+    if raw_brightness is not None:
+        brightness = round(_clamp(_parse_float(raw_brightness, 0.0), 0.0, 1.0), 4)
+    return {
+        "id": _to_int(entry.get("id"), -1),
+        "name": str(entry.get("name", "")),
+        "enabled": _parse_bool(entry.get("enabled"), False),
+        "connected": _parse_bool(entry.get("connected"), False),
+        "currentModeId": current_mode_id,
+        "modes": modes,
+        "width": width,
+        "height": height,
+        "refreshRate": round(refresh_rate, 3),
+        "scale": round(_parse_float(entry.get("scale"), 1.0), 3),
+        "x": x,
+        "y": y,
+        "brightness": brightness,
+        "ddcCiAllowed": _parse_bool(entry.get("ddcCiAllowed"), False),
+    }
+
+
+def _ensure_private_dir(directory: Path) -> None:
+    """Create/validate the rollback directory as owner-only (0700)."""
+    try:
+        info = os.lstat(directory)
+    except FileNotFoundError:
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as error:
+            raise SettingsError(
+                f"cannot create the display rollback directory: {error}"
+            ) from error
+        try:
+            info = os.lstat(directory)
+        except OSError as error:
+            raise SettingsError(
+                f"cannot inspect the display rollback directory: {error}"
+            ) from error
+    except OSError as error:
+        raise SettingsError(
+            f"cannot inspect the display rollback directory: {error}"
+        ) from error
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise SettingsError("display rollback directory is not a real directory")
+    if info.st_uid != os.getuid():
+        raise SettingsError("display rollback directory is not owned by the current user")
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        try:
+            os.chmod(directory, 0o700)
+            info = os.lstat(directory)
+        except OSError as error:
+            raise SettingsError(
+                "display rollback directory is not private (0700)"
+            ) from error
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            raise SettingsError("display rollback directory is not private (0700)")
+
+
+def rollback_dir() -> Path:
+    """Private runtime directory for the pending display transaction."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        directory = Path(runtime) / "end4-kde"
+    else:
+        directory = Path("/tmp") / f"end4-kde-{os.getuid()}"
+    _ensure_private_dir(directory)
+    return directory
+
+
+@contextlib.contextmanager
+def rollback_lock() -> Iterator[None]:
+    """Hold an exclusive interprocess lock for the rollback transaction."""
+    lock_path = rollback_dir() / DISPLAY_ROLLBACK_LOCK
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(lock_path, flags, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+
+
+def rollback_state_path() -> Path:
+    return rollback_dir() / DISPLAY_ROLLBACK_FILE
+
+
+def _valid_rollback_scale(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    number = float(value)
+    return math.isfinite(number) and number > 0
+
+
+def _valid_rollback_mode(value: Any) -> bool:
+    return isinstance(value, str) and bool(DISPLAY_MODE_RE.fullmatch(value))
+
+
+def _read_rollback_state() -> dict[str, Any] | None:
+    """Read and fully validate the pending rollback file (no expiry check)."""
+    try:
+        with open(rollback_state_path(), "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError, SettingsError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    token = payload.get("token")
+    output_id = payload.get("outputId")
+    expires_at = payload.get("expiresAt")
+    if not isinstance(token, str) or not ROLLBACK_TOKEN_RE.fullmatch(token):
+        return None
+    if isinstance(output_id, bool) or not isinstance(output_id, int) or output_id < 0:
+        return None
+    if (
+        isinstance(expires_at, bool)
+        or not isinstance(expires_at, (int, float))
+        or not math.isfinite(float(expires_at))
+    ):
+        return None
+    if not _valid_rollback_mode(payload.get("modeId")):
+        return None
+    if not _valid_rollback_scale(payload.get("scale")):
+        return None
+    if not _valid_rollback_mode(payload.get("targetModeId")):
+        return None
+    if not _valid_rollback_scale(payload.get("targetScale")):
+        return None
+    return payload
+
+
+def read_pending_rollback(now: float | None = None) -> dict[str, Any] | None:
+    """Return the active rollback summary, or None when expired/absent."""
+    payload = _read_rollback_state()
+    if payload is None:
+        return None
+    if float(payload["expiresAt"]) <= (now if now is not None else time.time()):
+        return None
+    return {
+        "token": payload["token"],
+        "outputId": int(payload["outputId"]),
+        "expiresAt": float(payload["expiresAt"]),
+    }
+
+
+def _write_rollback_state(state: dict[str, Any]) -> None:
+    directory = rollback_dir()
+    path = rollback_state_path()
+    temp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=directory,
+            prefix=".display-rollback.",
+            suffix=".tmp",
+            delete=False,
+        ) as temp_file:
+            temp_path = temp_file.name
+            json.dump(state, temp_file)
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        os.chmod(temp_path, 0o600)
+        os.replace(temp_path, path)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
+def _clear_rollback_state() -> None:
+    try:
+        rollback_state_path().unlink()
+    except FileNotFoundError:
+        pass
+
+
+def read_displays() -> dict[str, Any]:
+    """Read connected outputs from kscreen-doctor and the pending rollback."""
+    try:
+        pending = read_pending_rollback()
+    except SettingsError:
+        # An unsafe runtime directory must not break the read-only snapshot:
+        # report no pending transaction and keep the output list available.
+        pending = None
+    executable = shutil.which("kscreen-doctor")
+    if not executable:
+        return {"outputs": [], "source": "unavailable", "pendingRollback": pending}
+    try:
+        result = run_command([executable, "-j"], timeout=DISPLAY_COMMAND_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return {"outputs": [], "source": "unavailable", "pendingRollback": pending}
+    if result.returncode != 0:
+        return {"outputs": [], "source": "unavailable", "pendingRollback": pending}
+    try:
+        payload = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        return {"outputs": [], "source": "unavailable", "pendingRollback": pending}
+    raw_outputs = payload.get("outputs") if isinstance(payload, dict) else None
+    if not isinstance(raw_outputs, list):
+        return {"outputs": [], "source": "unavailable", "pendingRollback": pending}
+    outputs = [
+        _parse_display_output(entry)
+        for entry in raw_outputs
+        if isinstance(entry, dict)
+    ]
+    return {"outputs": outputs, "source": "kscreen-doctor", "pendingRollback": pending}
+
+
+def _kscreen_doctor() -> str:
+    executable = shutil.which("kscreen-doctor")
+    if not executable:
+        raise SettingsError("kscreen-doctor is unavailable")
+    return executable
+
+
+def _find_display_output(outputs: list[dict[str, Any]], output_id: int) -> dict[str, Any]:
+    for output in outputs:
+        if output["id"] == output_id:
+            return output
+    raise SettingsError(f"unknown display output id: {output_id}")
+
+
+def validate_display_selection(
+    output_id: int,
+    mode_id: str | None,
+    scale: float | None,
+) -> tuple[dict[str, Any], str]:
+    """Validate a display target against the live kscreen-doctor output list."""
+    if isinstance(output_id, bool) or not isinstance(output_id, int) or output_id < 0:
+        raise SettingsError("display output id must be a non-negative integer")
+    if mode_id is not None:
+        if not isinstance(mode_id, str) or not DISPLAY_MODE_RE.fullmatch(mode_id):
+            raise SettingsError("display mode id is not valid")
+    if scale is not None:
+        if not math.isfinite(scale):
+            raise SettingsError("display scale must be a finite number")
+        if not MIN_DISPLAY_SCALE <= scale <= MAX_DISPLAY_SCALE:
+            raise SettingsError(
+                f"display scale must be {MIN_DISPLAY_SCALE}..{MAX_DISPLAY_SCALE}"
+            )
+    executable = _kscreen_doctor()
+    state = read_displays()
+    if state["source"] != "kscreen-doctor":
+        raise SettingsError("kscreen-doctor is unavailable")
+    output = _find_display_output(state["outputs"], output_id)
+    if not output["connected"]:
+        raise SettingsError(f"display output {output_id} is not connected")
+    if not output["enabled"]:
+        raise SettingsError(f"display output {output_id} is not enabled")
+    current_mode_id = output["currentModeId"]
+    if not isinstance(current_mode_id, str) or not DISPLAY_MODE_RE.fullmatch(current_mode_id):
+        raise SettingsError(f"display output {output_id} has no valid active mode")
+    if not math.isfinite(float(output["scale"])):
+        raise SettingsError(f"display output {output_id} has an invalid scale")
+    if mode_id is not None and not any(mode["id"] == mode_id for mode in output["modes"]):
+        raise SettingsError(f"display output {output_id} has no mode {mode_id}")
+    return output, executable
+
+
+def _display_apply_argv(executable: str, output_id: int, mode_id: str | None, scale: float | None) -> list[str]:
+    argv = [executable]
+    if mode_id:
+        argv.append(f"output.{output_id}.mode.{mode_id}")
+    if scale is not None:
+        argv.append(f"output.{output_id}.scale.{_format_float(scale)}")
+    if len(argv) == 1:
+        raise SettingsError("nothing to apply to the display")
+    return argv
+
+
+def _apply_kscreen(executable: str, argv: list[str]) -> None:
+    try:
+        result = run_command(argv, timeout=DISPLAY_APPLY_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SettingsError(f"kscreen-doctor failed: {error}") from error
+    combined = f"{result.stdout or ''}\n{result.stderr or ''}"
+    if result.returncode != 0 or "applying config failed" in combined.lower():
+        detail = combined.strip() or f"exit {result.returncode}"
+        raise SettingsError(f"kscreen-doctor rejected the display change: {detail}")
+
+
+def _spawn_rollback_watchdog(token: str, expires_at: float) -> None:
+    """Start a detached `rollback-wait` process for this transaction."""
+    script = str(Path(__file__).resolve())
+    try:
+        subprocess.Popen(
+            [
+                sys.executable,
+                script,
+                "rollback-wait",
+                "--token",
+                token,
+                "--expires-at",
+                repr(float(expires_at)),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as error:
+        raise SettingsError(f"cannot start the display rollback watchdog: {error}") from error
+
+
+def apply_display(
+    output_id: int,
+    mode_id: str | None,
+    scale: float | None,
+    rollback_seconds: int = DEFAULT_ROLLBACK_SECONDS,
+) -> dict[str, Any]:
+    """Apply a validated mode/scale and arm the auto-rollback watchdog."""
+    if not isinstance(rollback_seconds, int) or isinstance(rollback_seconds, bool):
+        raise SettingsError("rollback seconds must be an integer")
+    if not MIN_ROLLBACK_SECONDS <= rollback_seconds <= MAX_ROLLBACK_SECONDS:
+        raise SettingsError(
+            f"rollback seconds must be {MIN_ROLLBACK_SECONDS}..{MAX_ROLLBACK_SECONDS}"
+        )
+    with rollback_lock():
+        if read_pending_rollback() is not None:
+            raise SettingsError("a display change is already awaiting confirmation")
+        output, executable = validate_display_selection(output_id, mode_id, scale)
+        if not mode_id and scale is None:
+            raise SettingsError("apply-display needs --mode and/or --scale")
+        prior_mode_id = output["currentModeId"]
+        prior_scale = float(output["scale"])
+        if not prior_mode_id:
+            raise SettingsError(f"display output {output_id} has no active mode to restore")
+
+        token = secrets.token_hex(16)
+        # One deadline shared by the snapshot and the watchdog: the watchdog
+        # sleeps until this instant instead of drifting past it.
+        expires_at = time.time() + rollback_seconds
+        target_mode_id = mode_id if mode_id is not None else prior_mode_id
+        target_scale = scale if scale is not None else prior_scale
+        _write_rollback_state(
+            {
+                "token": token,
+                "outputId": output_id,
+                "modeId": prior_mode_id,
+                "scale": prior_scale,
+                "targetModeId": target_mode_id,
+                "targetScale": target_scale,
+                "expiresAt": expires_at,
+            }
+        )
+        argv = _display_apply_argv(executable, output_id, target_mode_id, target_scale)
+        restore_argv = _display_apply_argv(
+            executable, output_id, prior_mode_id, prior_scale
+        )
+        # Arm the watchdog before the change lands so a hard failure (a hung
+        # compositor, a black screen) is still reverted by the deadline.
+        _spawn_rollback_watchdog(token, expires_at)
+        try:
+            _apply_kscreen(executable, argv)
+        except SettingsError as error:
+            try:
+                _apply_kscreen(executable, restore_argv)
+            except SettingsError as restore_error:
+                # Keep the snapshot: the watchdog/user can retry the restore.
+                raise SettingsError(
+                    f"{error}; the previous display state could not be restored "
+                    f"({restore_error}); the pending rollback was kept"
+                ) from restore_error
+            _clear_rollback_state()
+            raise
+    return read_state()
+
+
+def _matching_rollback_state(token: str) -> dict[str, Any]:
+    if not isinstance(token, str) or not ROLLBACK_TOKEN_RE.fullmatch(token):
+        raise SettingsError("rollback token is not valid")
+    state = _read_rollback_state()
+    if state is None or state["token"] != token:
+        raise SettingsError("no pending display change matches this token")
+    return state
+
+
+def confirm_display(token: str) -> dict[str, Any]:
+    """Cancel the pending auto-rollback for a matching token."""
+    with rollback_lock():
+        state = _matching_rollback_state(token)
+        if time.time() > float(state["expiresAt"]):
+            raise SettingsError("the display change confirmation window has expired")
+        _clear_rollback_state()
+    return read_state()
+
+
+def _restore_rollback_state(state: dict[str, Any]) -> None:
+    executable = _kscreen_doctor()
+    _apply_kscreen(
+        executable,
+        _display_apply_argv(
+            executable,
+            int(state["outputId"]),
+            str(state["modeId"]),
+            _parse_float(state["scale"], 1.0),
+        ),
+    )
+
+
+def revert_display(token: str) -> dict[str, Any]:
+    """Restore the prior mode/scale immediately and cancel the watchdog."""
+    with rollback_lock():
+        state = _matching_rollback_state(token)
+        # Restore first; a failed restore raises and keeps the snapshot so the
+        # user (or the watchdog) can retry instead of losing the only copy.
+        _restore_rollback_state(state)
+        _clear_rollback_state()
+    return read_state()
+
+
+def rollback_wait(
+    token: str,
+    delay: float | None = None,
+    expires_at: float | None = None,
+) -> dict[str, Any]:
+    """Watchdog body: restore the prior display state if still unconfirmed."""
+    if not isinstance(token, str) or not ROLLBACK_TOKEN_RE.fullmatch(token):
+        raise SettingsError("a valid rollback token is required")
+    if expires_at is not None:
+        if (
+            isinstance(expires_at, bool)
+            or not isinstance(expires_at, (int, float))
+            or not math.isfinite(float(expires_at))
+        ):
+            raise SettingsError("watchdog expires-at must be a finite timestamp")
+        sleep_for = float(expires_at) - time.time()
+    elif delay is not None:
+        sleep_for = float(delay)
+    else:
+        raise SettingsError("rollback-wait needs --expires-at or --delay")
+    if not math.isfinite(sleep_for):
+        raise SettingsError("watchdog delay must be finite")
+    sleep_for = max(0.0, sleep_for)
+    if sleep_for > MAX_WATCHDOG_DELAY:
+        raise SettingsError(f"watchdog delay must be 0..{MAX_WATCHDOG_DELAY} seconds")
+    time.sleep(sleep_for)
+    # The sleep happens outside the lock so a Keep confirmation inside the
+    # window is never blocked by the watchdog.
+    with rollback_lock():
+        state = _read_rollback_state()
+        if state is None or state["token"] != token:
+            return {"reverted": False}
+        _restore_rollback_state(state)
+        _clear_rollback_state()
+    return {"reverted": True}
+
+
+# -- aggregate ---------------------------------------------------------------
+
+
+def read_state(dbus: Any | None = None) -> dict[str, Any]:
+    return {
+        "desktops": read_desktops(dbus),
+        "keyboard": read_keyboard(dbus),
+        "cursor": read_cursor(),
+        "pointer": read_pointer(dbus),
+        "effects": read_effects(dbus),
+        "nightLight": read_night_light(dbus),
+        "idleLock": read_idle_lock(dbus),
+        "power": read_power(dbus),
+        "displays": read_displays(),
+    }
+
+
+def _arg_bool(text: str) -> bool:
+    value = text.strip().lower()
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    raise argparse.ArgumentTypeError("expected true or false")
+
+
+def _arg_float(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a number") from error
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError("expected a finite number")
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="end4-plasma-settings",
+        description="Typed Plasma settings helper for the end4-pC shell.",
+    )
+    actions = parser.add_subparsers(dest="action", required=True)
+
+    actions.add_parser("read", help="print the current state as JSON (never writes)")
+
+    desktops = actions.add_parser("apply-desktops", help="set virtual desktop count and grid rows")
+    desktops.add_argument("--count", type=int)
+    desktops.add_argument("--rows", type=int)
+
+    keyboard = actions.add_parser("apply-keyboard", help="set keyboard repeat, numlock and layout")
+    keyboard.add_argument("--repeat-delay", type=int)
+    keyboard.add_argument("--repeat-rate", type=int)
+    keyboard.add_argument("--numlock", type=int)
+    keyboard.add_argument("--layout", type=int)
+
+    cursor = actions.add_parser("apply-cursor", help="set the cursor theme and size")
+    cursor.add_argument("--theme")
+    cursor.add_argument("--size", type=int)
+
+    pointer = actions.add_parser("apply-pointer", help="set pointer device settings")
+    pointer.add_argument("--device")
+    pointer.add_argument("--accel", type=_arg_float)
+    pointer.add_argument("--flat", type=_arg_bool)
+    pointer.add_argument("--natural-scroll", dest="natural_scroll", type=_arg_bool)
+    pointer.add_argument("--left-handed", dest="left_handed", type=_arg_bool)
+    pointer.add_argument("--tap-to-click", dest="tap_to_click", type=_arg_bool)
+    pointer.add_argument("--disable-while-typing", dest="disable_while_typing", type=_arg_bool)
+
+    effects = actions.add_parser("apply-effects", help="set blur, animation speed and border size")
+    effects.add_argument("--blur", type=_arg_bool)
+    effects.add_argument("--animation-speed", dest="animation_speed", type=_arg_float)
+    effects.add_argument("--border-size", dest="border_size")
+
+    night = actions.add_parser("apply-night-light", help="set KWin Night Light")
+    night.add_argument("--active", type=_arg_bool)
+    night.add_argument("--mode")
+    night.add_argument("--night-temp", dest="night_temp", type=int)
+    night.add_argument("--day-temp", dest="day_temp", type=int)
+
+    idle_lock = actions.add_parser(
+        "apply-idle-lock", help="set KScreenLocker autolock, lock-on-resume and timeout"
+    )
+    idle_lock.add_argument("--autolock", type=_arg_bool)
+    idle_lock.add_argument("--lock-on-resume", dest="lock_on_resume", type=_arg_bool)
+    idle_lock.add_argument("--timeout", type=int)
+
+    power = actions.add_parser(
+        "apply-power", help="set the power profile and the AC suspend policy"
+    )
+    power.add_argument("--profile")
+    power.add_argument("--ac-suspend-minutes", dest="ac_suspend_minutes", type=int)
+    power.add_argument("--ac-suspend-action", dest="ac_suspend_action", type=int)
+
+    display = actions.add_parser(
+        "apply-display",
+        help="apply a validated mode/scale with 15-second auto-rollback",
+    )
+    display.add_argument("--output", type=int)
+    display.add_argument("--mode", dest="mode_id")
+    display.add_argument("--scale", type=_arg_float)
+    display.add_argument(
+        "--rollback-seconds",
+        dest="rollback_seconds",
+        type=int,
+        default=DEFAULT_ROLLBACK_SECONDS,
+    )
+
+    confirm = actions.add_parser("confirm-display", help="keep the pending display change")
+    confirm.add_argument("--token")
+
+    revert = actions.add_parser("revert-display", help="restore the pending display change now")
+    revert.add_argument("--token")
+
+    watchdog = actions.add_parser(
+        "rollback-wait",
+        help=argparse.SUPPRESS,
+    )
+    watchdog.add_argument("--token")
+    watchdog.add_argument("--delay", type=_arg_float)
+    watchdog.add_argument("--expires-at", dest="expires_at", type=_arg_float)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.action == "read":
+            state = read_state()
+        elif args.action == "apply-desktops":
+            current = read_desktops()
+            apply_desktops(
+                args.count if args.count is not None else current["count"],
+                args.rows if args.rows is not None else current["rows"],
+            )
+            state = read_state()
+        elif args.action == "apply-keyboard":
+            apply_keyboard(
+                repeat_delay=args.repeat_delay,
+                repeat_rate=args.repeat_rate,
+                numlock=args.numlock,
+                layout=args.layout,
+            )
+            state = read_state()
+        elif args.action == "apply-cursor":
+            if args.theme is None or args.size is None:
+                raise SettingsError("apply-cursor needs --theme and --size")
+            apply_cursor(args.theme, args.size)
+            state = read_state()
+        elif args.action == "apply-pointer":
+            if args.device is None:
+                raise SettingsError("apply-pointer needs --device")
+            apply_pointer(
+                args.device,
+                accel=args.accel,
+                flat=args.flat,
+                natural_scroll=args.natural_scroll,
+                left_handed=args.left_handed,
+                tap_to_click=args.tap_to_click,
+                disable_while_typing=args.disable_while_typing,
+            )
+            state = read_state()
+        elif args.action == "apply-effects":
+            apply_effects(
+                blur=args.blur,
+                animation_speed=args.animation_speed,
+                border_size=args.border_size,
+            )
+            state = read_state()
+        elif args.action == "apply-night-light":
+            apply_night_light(
+                active=args.active,
+                mode=args.mode,
+                night_temperature=args.night_temp,
+                day_temperature=args.day_temp,
+            )
+            state = read_state()
+        elif args.action == "apply-idle-lock":
+            apply_idle_lock(
+                autolock=args.autolock,
+                lock_on_resume=args.lock_on_resume,
+                timeout_minutes=args.timeout,
+            )
+            state = read_state()
+        elif args.action == "apply-power":
+            apply_power(
+                profile=args.profile,
+                ac_suspend_minutes=args.ac_suspend_minutes,
+                ac_suspend_action=args.ac_suspend_action,
+            )
+            state = read_state()
+        elif args.action == "apply-display":
+            if args.output is None:
+                raise SettingsError("apply-display needs --output")
+            state = apply_display(
+                args.output,
+                args.mode_id,
+                args.scale,
+                args.rollback_seconds,
+            )
+        elif args.action == "confirm-display":
+            if args.token is None:
+                raise SettingsError("confirm-display needs --token")
+            state = confirm_display(args.token)
+        elif args.action == "revert-display":
+            if args.token is None:
+                raise SettingsError("revert-display needs --token")
+            state = revert_display(args.token)
+        elif args.action == "rollback-wait":
+            if args.token is None or (args.delay is None and args.expires_at is None):
+                raise SettingsError("rollback-wait needs --token and --expires-at")
+            state = rollback_wait(args.token, args.delay, args.expires_at)
+        else:  # pragma: no cover - argparse rejects unknown actions
+            raise SettingsError("unknown action")
+    except SettingsError as error:
+        print(json.dumps({"ok": False, "error": str(error)}), file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(json.dumps({"ok": False, "error": f"I/O error: {error}"}), file=sys.stderr)
+        return 1
+    print(json.dumps({"ok": True, "state": state}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

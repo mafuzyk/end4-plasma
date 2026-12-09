@@ -1,0 +1,18 @@
+{
+  "KPackageStructure": "KWin/Script",
+  "KPlugin": {
+    "Id": "end4-pc-bridge",
+    "Name": "end4-pC KWin Bridge",
+    "Description": "Exports KWin window, desktop and output state to the end4-pC Quickshell port",
+    "Version": "0.1.0",
+    "License": "GPL-3.0-or-later",
+    "Authors": [
+      {
+        "Name": "end4-plasma contributors"
+      }
+    ],
+    "EnabledByDefault": false
+  },
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js"
+}

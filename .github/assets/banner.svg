@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="banner-title banner-desc">
+  <title id="banner-title">end4-plasma</title>
+  <desc id="banner-desc">Quickshell shell for KDE Plasma 6 and KWin</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#141313"/>
+      <stop offset="1" stop-color="#201f20"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="320" rx="24" fill="url(#bg)"/>
+  <g fill="none" stroke="#cbc4cb" stroke-width="2">
+    <circle cx="1130" cy="60" r="150" stroke-opacity="0.35"/>
+    <circle cx="1130" cy="60" r="220" stroke-opacity="0.2"/>
+    <circle cx="1130" cy="60" r="290" stroke-opacity="0.1"/>
+  </g>
+  <rect x="80" y="96" width="56" height="6" rx="3" fill="#cbc4cb"/>
+  <text x="80" y="184" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="76" font-weight="700" fill="#e6e1e1">end4-plasma</text>
+  <text x="80" y="238" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="30" fill="#cbc5ca">Quickshell shell for KDE Plasma 6 and KWin</text>
+</svg>

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Pick a screen colour and copy it as #RRGGBB.
+#
+# Prefers KWin's org.kde.kwin.ColorPicker on Plasma; falls back to hyprpicker
+# when the KWin service is not available (Hyprland).
+set -euo pipefail
+
+if command -v qdbus6 >/dev/null 2>&1 \
+    && qdbus6 org.kde.KWin /ColorPicker org.freedesktop.DBus.Introspectable.Introspect >/dev/null 2>&1; then
+    picked=$(qdbus6 --literal org.kde.KWin /ColorPicker org.kde.kwin.ColorPicker.pick 2>/dev/null) || exit 1
+    value=$(printf '%s\n' "$picked" | sed -n 's/.*(u) \([0-9][0-9]*\).*/\1/p')
+    if [ -n "$value" ]; then
+        hex=$(printf '#%06X' "$((value & 0xFFFFFF))")
+        if command -v wl-copy >/dev/null 2>&1; then
+            printf '%s' "$hex" | wl-copy
+        fi
+        printf '%s\n' "$hex"
+        exit 0
+    fi
+fi
+
+exec hyprpicker -a

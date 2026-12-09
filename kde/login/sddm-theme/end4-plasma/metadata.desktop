@@ -1,0 +1,14 @@
+[SddmGreeterTheme]
+Name=end4-plasma
+Comment=Material You login for end4-plasma (dark and light variants, bundled wallpapers)
+Author=end4-plasma contributors
+License=GPL-3.0
+Type=sddm-theme
+Version=0.1
+Website=
+Screenshot=preview.png
+MainScript=main.qml
+ConfigFile=theme.conf
+Theme-Id=end4-plasma
+Theme-API=2.0
+QtVersion=6

@@ -1,0 +1,1 @@
+../../kde/overlay/services/KWinShortcuts.qml

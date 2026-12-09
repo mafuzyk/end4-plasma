@@ -1,0 +1,379 @@
+#!/usr/bin/env bash
+# Dedicated Plasma (Wayland) session: replaces plasmashell with end4-pC.
+#
+# Installed to ~/.local/bin and referenced by the "end4-pC (KWin)" session
+# entry. It waits for KWin, stops plasma-plasmashell (so end4 owns the bar,
+# wallpaper and notifications) and starts the Quickshell.
+set -u
+
+# True when a well-known bus name currently has an owner. The call goes to the
+# bus daemon itself, which is never activatable, so this cannot start anything.
+bus_name_owned() {
+    local name="$1" reply
+    reply="$(busctl --address="$DBUS_SESSION_BUS_ADDRESS" --auto-start=no call \
+        org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus NameHasOwner s "$name" 2>/dev/null)" || return 1
+    [ "${reply##* }" = "true" ]
+}
+
+# Dismiss the Plasma splash once the replacement desktop has painted.
+#
+# plasmashell is what normally sends the final ksplash stage. This session
+# suppresses plasmashell, so ksplashqml would stay visible until its own 30 s
+# safety timeout. Only runs when end4 owns the desktop, only on the session bus
+# named by DBUS_SESSION_BUS_ADDRESS (never `busctl --user`), and with D-Bus
+# auto-activation disabled so a dismissed splash is never resurrected.
+plasma_splash_ready() {
+    [ "${END4_SESSION:-}" = 1 ] || return 0
+    [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || return 0
+    command -v busctl >/dev/null 2>&1 || return 0
+
+    local qs_bin timeout deadline missing_splash_since="" plasma_owned_since=""
+    local plasma_grace="${END4_SPLASH_PLASMA_GRACE:-10}"
+    qs_bin="$(command -v qs || true)"
+    [ -n "$qs_bin" ] || qs_bin="$HOME/.local/bin/qs"
+    [ -x "$qs_bin" ] || return 0
+    timeout="${END4_SPLASH_READY_TIMEOUT:-25}"
+    deadline=$((SECONDS + timeout))
+
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if "$qs_bin" ipc -c end4-pC --any-display call startup isReady 2>/dev/null | grep -qx true; then
+            # end4 owns the desktop only while plasmashell is absent. On a
+            # normal Plasma login plasmashell briefly owns the name until
+            # the autostart's stop --no-block takes effect, so give that
+            # takeover a grace window instead of exiting on first sight; a
+            # plasmashell that stays owner is the real desktop shell and
+            # sends its own stage, so leave the splash to it.
+            if bus_name_owned org.kde.plasmashell; then
+                [ -n "$plasma_owned_since" ] || plasma_owned_since="$SECONDS"
+                [ $((SECONDS - plasma_owned_since)) -lt "$plasma_grace" ] || return 0
+                sleep 0.25
+                continue
+            fi
+            plasma_owned_since=""
+            # ksplashqml must already own its name. Signalling an absent splash
+            # would auto-activate a new one (the 16:07:23 journal activation).
+            if bus_name_owned org.kde.KSplash; then
+                # ksmserver's stage is expected before the desktop stage; send
+                # it too because it is not guaranteed to have arrived yet.
+                busctl --address="$DBUS_SESSION_BUS_ADDRESS" --auto-start=no call \
+                    org.kde.KSplash /KSplash org.kde.KSplash setStage s ksmserver >/dev/null 2>&1 || return 0
+                busctl --address="$DBUS_SESSION_BUS_ADDRESS" --auto-start=no call \
+                    org.kde.KSplash /KSplash org.kde.KSplash setStage s desktop >/dev/null 2>&1 || true
+                return 0
+            fi
+            # Give a slow startplasma a moment to spawn the splash before
+            # concluding there is nothing to dismiss.
+            [ -n "$missing_splash_since" ] || missing_splash_since="$SECONDS"
+            [ $((SECONDS - missing_splash_since)) -lt 5 ] || return 0
+        fi
+        sleep 0.25
+    done
+    return 0
+}
+
+# Internal handshake entry point, used by the isolated tests and safe to call
+# without touching systemd or the host session.
+if [ "${1:-}" = "--plasma-splash-ready" ]; then
+    plasma_splash_ready
+    exit $?
+fi
+
+# Mark this session for the plasma-plasmashell drop-in. Without it the
+# service starts at login and briefly paints the old desktop before we stop it.
+# Also force Qt 6's KDE platform theme so QIcon::themeName() and image://icon/
+# resolve the active Plasma icon theme even if ~/.profile exports qt5ct/qt6ct.
+export END4_SESSION=1
+export QT_QPA_PLATFORMTHEME=kde
+# The installer journals its own session marker and Plasma stop.
+if [[ ${END4_INSTALLER_ACTIVATION:-} != 1 ]]; then
+    systemctl --user import-environment END4_SESSION QT_QPA_PLATFORMTHEME >/dev/null 2>&1 || true
+fi
+
+is_qs_running() {
+    local lock_dir="$1"
+    local pid cmdline
+    if [ -r "$lock_dir/qs.pid" ]; then
+        pid="$(cat "$lock_dir/qs.pid" 2>/dev/null || true)"
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+            case "$cmdline" in
+                *"-c end4-pC"*) QS_RUNNING_PID="$pid"; return 0 ;;
+            esac
+        fi
+    fi
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR/quickshell/by-pid" ]; then
+        local entry
+        for entry in "$XDG_RUNTIME_DIR"/quickshell/by-pid/*; do
+            [ -e "$entry" ] || continue
+            pid="$(basename "$entry")"
+            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+                cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+                case "$cmdline" in
+                    *"-c end4-pC"*) QS_RUNNING_PID="$pid"; return 0 ;;
+                esac
+            fi
+        done
+    fi
+    return 1
+}
+
+# XAUTHORITY belongs here: X11-only apps launched by the shell (e.g. Electron
+# builds that default to the X11 Ozone platform) must authenticate to XWayland,
+# and the autostart service environment can predate Plasma importing it.
+import_session_display_env() {
+    local env_out line key val
+    env_out="$(systemctl --user show-environment 2>/dev/null || true)"
+    [ -n "$env_out" ] || return 0
+    while IFS= read -r line; do
+        case "$line" in
+            WAYLAND_DISPLAY=*)
+                val="${line#WAYLAND_DISPLAY=}"
+                [ -z "${WAYLAND_DISPLAY:-}" ] && [ -n "$val" ] && export WAYLAND_DISPLAY="$val"
+                ;;
+            DISPLAY=*)
+                val="${line#DISPLAY=}"
+                [ -z "${DISPLAY:-}" ] && [ -n "$val" ] && export DISPLAY="$val"
+                ;;
+            XAUTHORITY=*)
+                val="${line#XAUTHORITY=}"
+                [ -z "${XAUTHORITY:-}" ] && [ -n "$val" ] && export XAUTHORITY="$val"
+                ;;
+            QT_WAYLAND_RECONNECT=*)
+                val="${line#QT_WAYLAND_RECONNECT=}"
+                [ -z "${QT_WAYLAND_RECONNECT:-}" ] && [ -n "$val" ] && export QT_WAYLAND_RECONNECT="$val"
+                ;;
+        esac
+    done <<< "$env_out"
+}
+
+# Read a single variable from the systemd user environment. Plasma updates it
+# as the session starts, so it is the authoritative source for WAYLAND_DISPLAY.
+session_env_value() {
+    local key="$1" line
+    while IFS= read -r line; do
+        case "$line" in
+            "$key"=*) printf '%s' "${line#*=}"; return 0 ;;
+        esac
+    done <<< "$(systemctl --user show-environment 2>/dev/null || true)"
+    return 1
+}
+
+# Resolve WAYLAND_DISPLAY to a socket that is actually connectable. An inherited
+# value may be stale (reused from a previous session), so it is never frozen
+# before validation: the session environment is re-checked first, then the
+# inherited value, then the runtime dir, skipping non-connectable sockets. This
+# is re-evaluated on every poll iteration until a socket accepts a connection.
+resolve_wayland_socket() {
+    WAYLAND_SOCKET_PATH=""
+    local candidate path env_display
+    local -a candidates=()
+
+    env_display="$(session_env_value WAYLAND_DISPLAY || true)"
+    [ -n "$env_display" ] && candidates+=("$env_display")
+    [ -n "${WAYLAND_DISPLAY:-}" ] && candidates+=("$WAYLAND_DISPLAY")
+    if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+        for candidate in "$XDG_RUNTIME_DIR"/wayland-*; do
+            case "$candidate" in
+                *.lock) continue ;;
+            esac
+            [ -S "$candidate" ] || continue
+            candidates+=("$(basename "$candidate")")
+        done
+    fi
+    [ "${#candidates[@]}" -gt 0 ] || return 1
+
+    for candidate in "${candidates[@]}"; do
+        case "$candidate" in
+            /*) path="$candidate" ;;
+            *)
+                [ -n "${XDG_RUNTIME_DIR:-}" ] || continue
+                path="$XDG_RUNTIME_DIR/$candidate"
+                ;;
+        esac
+        if [ -S "$path" ] && wayland_socket_connectable "$path"; then
+            export WAYLAND_DISPLAY="$candidate"
+            WAYLAND_SOCKET_PATH="$path"
+            return 0
+        fi
+    done
+    return 1
+}
+
+wayland_socket_connectable() {
+    local sock="$1"
+    [ -n "$sock" ] && [ -S "$sock" ] || return 1
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(1.0)
+s.connect(sys.argv[1])
+s.close()' "$sock" >/dev/null 2>&1
+        return $?
+    fi
+    if command -v socat >/dev/null 2>&1; then
+        socat -u OPEN:/dev/null "UNIX-CONNECT:$sock" >/dev/null 2>&1
+        return $?
+    fi
+    return 0
+}
+
+kwin_dbus_ready() {
+    if command -v dbus-send >/dev/null 2>&1; then
+        dbus-send --session --dest=org.kde.KWin --type=method_call --print-reply=literal \
+            /KWin org.kde.KWin.currentDesktop >/dev/null 2>&1
+        return $?
+    fi
+    qdbus6 org.kde.KWin /KWin org.kde.KWin.currentDesktop >/dev/null 2>&1
+}
+
+# In a transaction, success means the selected process answered its own
+# startup IPC on the requested display. It is not a rendered-frame assertion.
+installer_shell_ready() {
+    local qs_bin="$1" pid="$2" wait_for_exec="${3:-0}" reply deadline=$((SECONDS + 30))
+    [[ "$pid" =~ ^[1-9][0-9]*$ && -n "${WAYLAND_DISPLAY:-}" ]] || return 1
+    while (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; do
+        if ! grep -Fzxq -- "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" "/proc/$pid/environ" 2>/dev/null; then
+            # The process we just forked may not yet have exec'd the launcher
+            # with its final environment. Don't probe IPC until it has.
+            [[ "$wait_for_exec" == 1 ]] || return 1
+            sleep 0.1
+            continue
+        fi
+        if reply="$(timeout -k 1 1 "$qs_bin" ipc --pid "$pid" call startup isReady 2>/dev/null)" && [[ "$reply" == true ]]; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+start_shell() {
+    # Only one starter should stop plasmashell/start the shell, even if both
+    # the session wrapper and the autostart entry fire on login.
+    local lock_dir="${XDG_RUNTIME_DIR:-/tmp}/end4-kde"
+    mkdir -p "$lock_dir"
+    exec 9>"$lock_dir/session-start.lock"
+    local transactional="${END4_INSTALLER_ACTIVATION:-0}" requested_display="${WAYLAND_DISPLAY:-}"
+    unset END4_INSTALLER_ACTIVATION
+    if [[ "$transactional" == 1 ]]; then
+        flock -w 30 9 || return 1
+    else
+        flock -n 9 || exit 0
+    fi
+
+    if is_qs_running "$lock_dir"; then
+        if [[ "$transactional" == 1 ]]; then
+            installer_shell_ready qs "$QS_RUNNING_PID" || return 1
+            printf 'end4-ready existing %s\n' "$QS_RUNNING_PID"
+        fi
+        return 0
+    fi
+
+    # Wait with fast backoff (50ms -> 100ms) for both KWin D-Bus and a
+    # connectable WAYLAND_DISPLAY socket before spawning Qt/Quickshell.
+    local sock="" attempt=0 ready=0
+    while [ "$attempt" -lt 220 ]; do
+        resolve_wayland_socket
+        sock="$WAYLAND_SOCKET_PATH"
+        if [ -n "$sock" ] && [ -S "$sock" ] && kwin_dbus_ready && wayland_socket_connectable "$sock"; then
+            # Ensure DISPLAY / QT_WAYLAND_RECONNECT are also imported if Plasma set them.
+            import_session_display_env
+            ready=1
+            break
+        fi
+        attempt=$((attempt + 1))
+        if [ "$attempt" -lt 40 ]; then
+            sleep 0.05
+        else
+            sleep 0.1
+        fi
+    done
+
+    local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/quickshell"
+    local log_file="$state_dir/end4-session.log"
+
+    if [[ "$transactional" == 1 && "$requested_display" != "${WAYLAND_DISPLAY:-}" ]]; then
+        echo "end4-session: refusing installer takeover on a different display" >&2
+        return 1
+    fi
+    if [ "$ready" -ne 1 ]; then
+        mkdir -p "$state_dir"
+        printf 'end4-session: Wayland display not ready (WAYLAND_DISPLAY=%s); aborting qs launch\n' \
+            "${WAYLAND_DISPLAY:-unset}" >> "$log_file"
+        echo "end4-session: Wayland display not ready; aborting qs launch" >&2
+        return 1
+    fi
+
+    # Stop plasma-plasmashell without blocking if it started (e.g. non-END4_SESSION login).
+    if [[ "$transactional" != 1 ]] && systemctl --user is-active --quiet plasma-plasmashell.service 2>/dev/null; then
+        systemctl --user stop --no-block plasma-plasmashell.service >/dev/null 2>&1 || true
+    fi
+    if [[ "$transactional" != 1 ]] && ! systemctl --user show-environment 2>/dev/null | grep -qx 'END4_SESSION=1'; then
+        ( sleep 2; systemctl --user stop --no-block plasma-plasmashell.service >/dev/null 2>&1 || true ) 9>&- &
+    fi
+
+    local qs_bin
+    qs_bin="$(command -v qs || true)"
+    [ -n "$qs_bin" ] || qs_bin="$HOME/.local/bin/qs"
+    if [ ! -x "$qs_bin" ]; then
+        echo "end4-session: qs not found" >&2
+        return 1
+    fi
+    if is_qs_running "$lock_dir"; then
+        if [[ "$transactional" == 1 ]]; then
+            installer_shell_ready "$qs_bin" "$QS_RUNNING_PID" || return 1
+            printf 'end4-ready existing %s\n' "$QS_RUNNING_PID"
+        fi
+    else
+        mkdir -p "$state_dir"
+        export QT_QPA_PLATFORMTHEME=kde
+        unset ELECTRON_RUN_AS_NODE
+        setsid "$qs_bin" -n -c end4-pC > "$log_file" 2>&1 < /dev/null 9>&- &
+        local child=$!
+        printf '%s\n' "$child" > "$lock_dir/qs.pid"
+        if [[ "$transactional" == 1 ]]; then
+            if ! installer_shell_ready "$qs_bin" "$child" 1; then
+                # Only signal our outstanding child job. Never kill an
+                # already-running shell or another instance of this config.
+                if jobs -pr | grep -qx "$child"; then
+                    kill -KILL "$child" 2>/dev/null || true
+                fi
+                wait "$child" 2>/dev/null || true
+                echo "end4-session: launched shell did not report startup readiness" >&2
+                return 1
+            fi
+            printf 'end4-ready started %s\n' "$child"
+        fi
+        # This invocation actually took over the desktop (as opposed to a
+        # duplicate/manual --shell-only finding the shell already running).
+        # Only then may the caller arm the ksplash handshake below.
+        END4_SHELL_STARTED=1
+    fi
+}
+
+if [ "${1:-}" = "--shell-only" ]; then
+    start_shell
+    rc=$?
+    # Normal Plasma autostart (and installer activation) lands here: this
+    # invocation stopped plasmashell and launched the shell, so nothing else
+    # will send the ksplash desktop stage. Arm the handshake detached, but
+    # only when this invocation actually took over -- a manual --shell-only
+    # that finds the shell already running must not fake readiness, and the
+    # handshake itself still waits for real takeover (shell ready,
+    # plasmashell gone, splash already owning its bus name).
+    if [ "$rc" -eq 0 ] && [ "${END4_SHELL_STARTED:-}" = 1 ]; then
+        setsid env END4_SESSION=1 "${BASH_SOURCE[0]:-$0}" --plasma-splash-ready \
+            >/dev/null 2>&1 < /dev/null 9>&- &
+    fi
+    exit $rc
+fi
+
+start_shell &
+
+# In this session plasmashell is suppressed, so nothing else sends the ksplash
+# desktop stage. Wait for the shell to paint, then signal it; the helper exits
+# by itself and is a no-op whenever plasmashell owns the desktop.
+( plasma_splash_ready >/dev/null 2>&1 ) 9>&- &
+
+exec /usr/bin/startplasma-wayland

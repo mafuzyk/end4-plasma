@@ -1,0 +1,607 @@
+#!/usr/bin/env python3
+"""end4-pC KWin bridge daemon.
+
+Receives KWin state from the end4-pc-bridge KWin script over D-Bus and relays
+it to the Quickshell shell through a unix socket. Window and desktop commands
+come back the other way: desktop switches go through KWin's own D-Bus API and
+window operations are injected as short-lived KWin scripts.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+try:
+    import dbus
+    import dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+except ImportError as exc:  # pragma: no cover - dependency check
+    sys.exit(
+        "end4-kwin-bridge needs python-dbus and python-gobject: " + str(exc)
+    )
+
+BUS_NAME = "org.end4.KWinBridge"
+OBJECT_PATH = "/State"
+INTERFACE = "org.end4.KWinBridge"
+SCRIPT_NAME = "end4-pc-bridge"
+KWIN_BUS = "org.kde.KWin"
+
+
+def runtime_dir() -> Path:
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    path = Path(base) / "end4-kde"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+SOCKET_PATH = runtime_dir() / "bridge.sock"
+STATE_PATH = runtime_dir() / "state.json"
+SCRIPT_DIR = runtime_dir() / "scripts"
+
+
+def installed_script_path() -> Path:
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return Path(data_home) / "kwin/scripts" / SCRIPT_NAME / "contents/code/main.js"
+
+
+class Bridge:
+    def __init__(self) -> None:
+        self.clients: list[socket.socket] = []
+        self.lock = threading.Lock()
+        self.last_state: str | None = None
+        self.script_seq = 0
+        self.bus = dbus.SessionBus()
+        self._last_launcher_at = 0.0
+        self._move_shortcuts_ready = False
+
+    # -- socket server ---------------------------------------------------
+
+    def serve(self) -> None:
+        if SOCKET_PATH.exists():
+            SOCKET_PATH.unlink()
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(SOCKET_PATH))
+        os.chmod(SOCKET_PATH, 0o600)
+        server.listen(8)
+        while True:
+            conn, _ = server.accept()
+            with self.lock:
+                self.clients.append(conn)
+                state = self.last_state
+            if state:
+                self._send(conn, {"type": "state", "data": json.loads(state)})
+            threading.Thread(
+                target=self._client_loop, args=(conn,), daemon=True
+            ).start()
+
+    def _client_loop(self, conn: socket.socket) -> None:
+        buffer = b""
+        try:
+            while True:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buffer += chunk
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    if line.strip():
+                        self._handle_line(conn, line.decode("utf-8", "replace"))
+        except OSError:
+            pass
+        finally:
+            with self.lock:
+                if conn in self.clients:
+                    self.clients.remove(conn)
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _handle_line(self, conn: socket.socket, line: str) -> None:
+        try:
+            command = json.loads(line)
+        except json.JSONDecodeError as exc:
+            self._send(conn, {"type": "error", "error": f"bad json: {exc}"})
+            return
+        try:
+            result = execute(command)
+        except Exception as exc:  # noqa: BLE001 - report to the shell
+            self._send(conn, {"type": "error", "cmd": command.get("cmd"), "error": str(exc)})
+            return
+        if result is not None:
+            self._send(conn, {"type": "ack", "cmd": command.get("cmd"), "data": result})
+
+    def _send(self, conn: socket.socket, message: dict) -> None:
+        payload = (json.dumps(message, separators=(",", ":")) + "\n").encode()
+        try:
+            conn.sendall(payload)
+        except OSError:
+            pass
+
+    # -- state -----------------------------------------------------------
+
+    def push_state(self, payload: str) -> None:
+        payload = _without_shell_windows(payload)
+        # KWin emits state on every geometry/title/active signal, including the
+        # dock's own reveal animation. Ignore snapshots that did not change
+        # after dropping Quickshell surfaces, otherwise every frame resets the
+        # dock Repeater and its hover state.
+        try:
+            canonical = json.dumps(json.loads(payload), sort_keys=True, separators=(",", ":"))
+        except (TypeError, ValueError):
+            canonical = payload
+        if canonical == self.last_state:
+            return
+        self.last_state = canonical
+        try:
+            STATE_PATH.write_text(payload)
+        except OSError:
+            pass
+        with self.lock:
+            clients = list(self.clients)
+        for conn in clients:
+            self._send(conn, {"type": "state", "data": json.loads(payload)})
+
+    def broadcast(self, message: dict) -> None:
+        # KGlobalAccel may report a modifier-only tap through the shortcut
+        # activation callback *and* through globalShortcutReleased. Collapse
+        # both into one launcher event.
+        if message.get("type") == "shortcut" and message.get("name") == "launcher":
+            now = time.monotonic()
+            if now - self._last_launcher_at < 0.35:
+                return
+            self._last_launcher_at = now
+        with self.lock:
+            clients = list(self.clients)
+        for conn in clients:
+            self._send(conn, message)
+
+    # -- commands --------------------------------------------------------
+
+    def run_kwin_script(self, source: str) -> None:
+        SCRIPT_DIR.mkdir(parents=True, exist_ok=True)
+        self.script_seq += 1
+        name = f"end4cmd{os.getpid()}{self.script_seq}"
+        path = SCRIPT_DIR / f"{name}.js"
+        path.write_text(source)
+        try:
+            # loadScript is exposed with both (s) and (ss) signatures; dbus-python
+            # introspection latches onto (s) and rejects the plugin name, so the
+            # signature is passed explicitly here.
+            self.bus.call_blocking(
+                KWIN_BUS,
+                "/Scripting",
+                "org.kde.kwin.Scripting",
+                "loadScript",
+                "ss",
+                (str(path), name),
+            )
+            self.bus.call_blocking(
+                KWIN_BUS,
+                "/Scripting",
+                "org.kde.kwin.Scripting",
+                "start",
+                "",
+                (),
+            )
+        except dbus.DBusException:
+            raise
+        GLib.timeout_add(1500, self._cleanup_script, name, str(path))
+
+    def _cleanup_script(self, name: str, path: str) -> bool:
+        try:
+            scripting = self.bus.get_object(KWIN_BUS, "/Scripting")
+            scripting.unloadScript(name, dbus_interface="org.kde.kwin.Scripting")
+        except dbus.DBusException:
+            pass
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+SHELL_WINDOW_CLASSES = ("quickshell", "org.quickshell")
+
+
+def _without_shell_windows(payload: str) -> str:
+    """Drop Quickshell's own surfaces from the window snapshot.
+
+    Tooltips and previews use the class ``quickshell`` and do not set
+    skipTaskbar, so including them makes the dock model change while the
+    pointer is over an item.
+    """
+    try:
+        state = json.loads(payload)
+    except (TypeError, ValueError):
+        return payload
+    # The KWin script stamps every snapshot; it is not state and would defeat
+    # the duplicate check in push_state.
+    state.pop("timestamp", None)
+    windows = state.get("windows")
+    if not isinstance(windows, list):
+        return payload
+    state["windows"] = [
+        window
+        for window in windows
+        if str(window.get("class", "")).lower() not in SHELL_WINDOW_CLASSES
+    ]
+    return json.dumps(state, separators=(",", ":"))
+
+
+BRIDGE: Bridge | None = None
+
+
+def _window_script(uid: str, body: str) -> str:
+    return (
+        "const target = %s;\n"
+        "const w = workspace.windowList().find(w => String(w.internalId) === target);\n"
+        "if (!w) { console.warn('[end4 cmd] window not found ' + target); }\n"
+        "else {\n%s\n}\n" % (json.dumps(uid), body)
+    )
+
+
+def _desktop_count_for(uid: str) -> str:
+    return _window_script(uid, "  console.info('[end4 cmd] ' + String(w.internalId));")
+
+
+def _move_window_to_desktop_body(desktop_num: int) -> str:
+    index = desktop_num - 1
+    return (
+        f"  const targetNum = {desktop_num};\n"
+        "  const ds = workspace.desktops;\n"
+        "  if (ds && ds.length > 0) {\n"
+        "    const target = ds.find(d => d.x11DesktopNumber === targetNum)"
+        f" ?? (({index} >= 0 && {index} < ds.length) ? ds[{index}] : null);\n"
+        "    if (target) {\n"
+        "      if (typeof w.desktops !== 'undefined') { w.desktops = [target]; }\n"
+        "      else { w.desktop = targetNum; }\n"
+        "    }\n"
+        "  } else if (targetNum >= 1) {\n"
+        "    w.desktop = targetNum;\n"
+        "  }"
+    )
+
+
+def execute(command: dict):
+    bridge = BRIDGE
+    assert bridge is not None
+    name = command.get("cmd")
+
+    if name == "ping":
+        return {"pong": True}
+
+    if name == "switchDesktop":
+        index = int(command["index"])
+        root = bridge.bus.get_object(KWIN_BUS, "/KWin")
+        root.setCurrentDesktop(index, dbus_interface="org.kde.KWin")
+        return {"index": index}
+
+    if name == "desktopDelta":
+        delta = int(command.get("delta", 1))
+        root = bridge.bus.get_object(KWIN_BUS, "/KWin")
+        method = "nextDesktop" if delta > 0 else "previousDesktop"
+        getattr(root, method)(dbus_interface="org.kde.KWin")
+        return {"delta": delta}
+
+    if name == "focusWindow":
+        bridge.run_kwin_script(
+            _window_script(command["id"], "  workspace.activeWindow = w;")
+        )
+        return None
+
+    if name == "closeWindow":
+        bridge.run_kwin_script(_window_script(command["id"], "  w.closeWindow();"))
+        return None
+
+    if name == "minimizeWindow":
+        bridge.run_kwin_script(_window_script(command["id"], "  w.minimized = true;"))
+        return None
+
+    if name == "maximizeWindow":
+        bridge.run_kwin_script(
+            _window_script(
+                command["id"],
+                "  w.setMaximize(true, true);",
+            )
+        )
+        return None
+
+    if name == "toggleFullscreen":
+        bridge.run_kwin_script(
+            _window_script(command["id"], "  w.fullScreen = !w.fullScreen;")
+        )
+        return None
+
+    if name == "moveWindowToDesktop":
+        desktop_num = int(command["index"])
+        if desktop_num < 1:
+            raise ValueError(f"invalid desktop index: {desktop_num}")
+        bridge.run_kwin_script(
+            _window_script(command["id"], _move_window_to_desktop_body(desktop_num))
+        )
+        return None
+
+    if name == "moveActiveWindowToDesktop":
+        desktop_num = int(command["index"])
+        if desktop_num < 1:
+            raise ValueError(f"invalid desktop index: {desktop_num}")
+        script = (
+            "const w = workspace.activeWindow;\n"
+            "if (!w) { console.warn('[end4 cmd] no active window'); }\n"
+            f"else {{\n{_move_window_to_desktop_body(desktop_num)}\n}}\n"
+        )
+        bridge.run_kwin_script(script)
+        return None
+
+    if name == "moveWindowToPosition":
+        body = (
+            "  const g = w.frameGeometry;\n"
+            f"  w.frameGeometry = {{ x: {int(command['x'])}, y: {int(command['y'])},"
+            " width: g.width, height: g.height };"
+        )
+        bridge.run_kwin_script(_window_script(command["id"], body))
+        return None
+
+    if name == "reloadScript":
+        path = installed_script_path()
+        if not path.exists():
+            raise FileNotFoundError(f"KWin script not installed at {path}")
+        try:
+            bridge.bus.call_blocking(
+                KWIN_BUS,
+                "/Scripting",
+                "org.kde.kwin.Scripting",
+                "unloadScript",
+                "s",
+                (SCRIPT_NAME,),
+            )
+        except dbus.DBusException:
+            pass
+        # Pass the signature explicitly: introspection only advertises (s) and
+        # dbus-python then refuses the second (plugin name) argument.
+        bridge.bus.call_blocking(
+            KWIN_BUS,
+            "/Scripting",
+            "org.kde.kwin.Scripting",
+            "loadScript",
+            "ss",
+            (str(path), SCRIPT_NAME),
+        )
+        bridge.bus.call_blocking(
+            KWIN_BUS,
+            "/Scripting",
+            "org.kde.kwin.Scripting",
+            "start",
+            "",
+            (),
+        )
+        bridge._move_shortcuts_ready = False
+        setup_move_desktop_shortcuts(bridge.bus)
+        return {"loaded": str(path)}
+
+    raise ValueError(f"unknown command: {name}")
+
+
+class StateService(dbus.service.Object):
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="")
+    def PushState(self, payload: str) -> None:  # noqa: N802 - D-Bus name
+        if BRIDGE is not None:
+            if not BRIDGE._move_shortcuts_ready:
+                setup_move_desktop_shortcuts(BRIDGE.bus)
+            BRIDGE.push_state(str(payload))
+
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="")
+    def ShortcutPressed(self, name: str) -> None:  # noqa: N802 - D-Bus name
+        if BRIDGE is None:
+            return
+        print(f"shortcut pressed: {name}", flush=True)
+        BRIDGE.broadcast({"type": "shortcut", "name": str(name)})
+
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="")
+    def WindowActivated(self, window_id: str) -> None:  # noqa: N802 - D-Bus name
+        if BRIDGE is None:
+            return
+        BRIDGE.broadcast(
+            {"type": "event", "name": "windowActivated", "windowId": str(window_id)}
+        )
+
+
+def setup_launcher_shortcut(bus: dbus.Bus) -> None:
+    """Own the Super tap directly in KGlobalAccel.
+
+    KWin script shortcuts and modifier-only activation do not mix reliably;
+    registering the action from the daemon makes KGlobalAccel deliver
+    pressed/released to us with the standard tap semantics.
+    """
+    action_id = ["end4", "launcher", "end4-pC", "Launcher"]
+    try:
+        kg = bus.get_object("org.kde.kglobalaccel", "/kglobalaccel")
+        kg.doRegister(action_id, dbus_interface="org.kde.KGlobalAccel")
+        keys = dbus.Array([dbus.Int32(268435488), dbus.Int32(16777250)], signature="i")
+        kg.setShortcut(action_id, keys, dbus.UInt32(2), dbus_interface="org.kde.KGlobalAccel")
+        print("launcher shortcut registered on Super", flush=True)
+    except dbus.DBusException as exc:
+        print(f"launcher shortcut registration failed: {exc}", flush=True)
+
+
+MOVE_DESKTOP_PRIMARY_KEYS = (
+    0x10000021,  # Meta+!
+    0x10000040,  # Meta+@
+    0x10000023,  # Meta+#
+    0x10000024,  # Meta+$
+    0x10000025,  # Meta+%
+    0x1000005E,  # Meta+^
+    0x10000026,  # Meta+&
+    0x1000002A,  # Meta+*
+    0x10000028,  # Meta+(
+)
+QT_META = 0x10000000
+QT_SHIFT = 0x02000000
+QT_KEY_DEAD_DIAERESIS = 0x01001257
+
+
+def setup_move_desktop_shortcuts(bus: dbus.Bus) -> None:
+    """Augment end4-move-desktop-1..9 with dead-key and Meta+Shift+Digit keys.
+
+    KWin/KGlobalAccel consumes Shift on number keys on US/ABNT2 layouts,
+    matching Meta+! etc. (and Meta+Dead_Diaeresis for Shift+6 on br-abnt2).
+    Only untouched single-key defaults are updated so custom user bindings
+    in System Settings are preserved.
+    """
+    try:
+        kg = bus.get_object("org.kde.kglobalaccel", "/kglobalaccel")
+    except dbus.DBusException:
+        return
+
+    updated_any = False
+    for idx, primary_key in enumerate(MOVE_DESKTOP_PRIMARY_KEYS, start=1):
+        action_name = f"end4-move-desktop-{idx}"
+        lookup_id = ["kwin", action_name, "", ""]
+        set_id = ["kwin", action_name, "KWin", f"end4-pC: Move window to desktop {idx}"]
+        try:
+            current = kg.shortcutKeys(lookup_id, dbus_interface="org.kde.KGlobalAccel")
+        except dbus.DBusException:
+            continue
+        if len(current) != 1 or list(current[0][0]) != [primary_key, 0, 0, 0]:
+            if len(current) >= 1:
+                updated_any = True
+            continue
+        keys = [primary_key]
+        if idx == 6:
+            keys.append(QT_META | QT_KEY_DEAD_DIAERESIS)
+        keys.append(QT_META | QT_SHIFT | (0x30 + idx))
+        payload = dbus.Array(
+            [
+                dbus.Struct(
+                    (dbus.Array([dbus.Int32(k), dbus.Int32(0), dbus.Int32(0), dbus.Int32(0)], signature="i"),)
+                )
+                for k in keys
+            ],
+            signature="(ai)",
+        )
+        try:
+            # GlobalShortcutLoading::NoAutoloading (4) replaces the default single key.
+            kg.setShortcutKeys(set_id, payload, dbus.UInt32(4), dbus_interface="org.kde.KGlobalAccel")
+            updated_any = True
+        except dbus.DBusException as exc:
+            print(f"move desktop shortcut {idx} setup failed: {exc}", flush=True)
+
+    if BRIDGE is not None and updated_any:
+        BRIDGE._move_shortcuts_ready = True
+
+
+def listen_launcher(bus: dbus.Bus) -> None:
+    def on_pressed(component, shortcut, _timestamp) -> None:
+        if str(component) != "end4" or str(shortcut) != "launcher":
+            return
+        print("launcher pressed", flush=True)
+        if BRIDGE is not None:
+            BRIDGE.broadcast({"type": "shortcut", "name": "launcher"})
+
+    bus.add_signal_receiver(
+        on_pressed,
+        signal_name="globalShortcutPressed",
+        dbus_interface="org.kde.kglobalaccel.Component",
+        path="/component/end4",
+    )
+
+
+def listen_shortcut_release(bus: dbus.Bus) -> None:
+    """Forward KGlobalAccel's release signal for the Super launcher.
+
+    KWin's registerShortcut callback only fires on press. The launcher must
+    open on release (tap semantics), so the release event is taken from
+    KGlobalAccel directly.
+    """
+
+    def on_released(component, shortcut, _timestamp) -> None:
+        if BRIDGE is None:
+            return
+        names = (str(component), str(shortcut))
+        if names in (("kwin", "end4-launcher"), ("end4", "launcher")):
+            print(f"shortcut released: {names[0]}/{names[1]}", flush=True)
+            BRIDGE.broadcast({"type": "shortcut", "name": "launcher"})
+
+    for component_path in ("/component/kwin", "/component/end4"):
+        bus.add_signal_receiver(
+            on_released,
+            signal_name="globalShortcutReleased",
+            dbus_interface="org.kde.kglobalaccel.Component",
+            path=component_path,
+        )
+
+
+def run_daemon() -> int:
+    global BRIDGE
+    DBusGMainLoop(set_as_default=True)
+    BRIDGE = Bridge()
+    bus_name = dbus.service.BusName(BUS_NAME, BRIDGE.bus, do_not_queue=True)
+    service = StateService(BRIDGE.bus, OBJECT_PATH)  # noqa: F841 - keep alive
+    threading.Thread(target=BRIDGE.serve, daemon=True).start()
+    setup_launcher_shortcut(BRIDGE.bus)
+    setup_move_desktop_shortcuts(BRIDGE.bus)
+    listen_launcher(BRIDGE.bus)
+    listen_shortcut_release(BRIDGE.bus)
+    pid_file = runtime_dir() / "daemon.pid"
+    pid_file.write_text(str(os.getpid()))
+    print(f"end4-kwin-bridge: listening on {SOCKET_PATH}", flush=True)
+    try:
+        GLib.MainLoop().run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            bus_name.get_bus().release_name(BUS_NAME)
+        except dbus.DBusException:
+            pass
+        SOCKET_PATH.unlink(missing_ok=True)
+        (runtime_dir() / "daemon.pid").unlink(missing_ok=True)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="end4-kwin-bridge")
+    parser.add_argument("command", nargs="?", default="daemon")
+    parser.add_argument("payload", nargs="?")
+    args = parser.parse_args(argv)
+
+    if args.command == "daemon":
+        return run_daemon()
+
+    # One-shot client helpers (handy while developing).
+    if not SOCKET_PATH.exists():
+        print(f"bridge socket missing: {SOCKET_PATH}", file=sys.stderr)
+        return 1
+    payload = {"cmd": args.command}
+    if args.payload:
+        payload.update(json.loads(args.payload))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.connect(str(SOCKET_PATH))
+        conn.sendall((json.dumps(payload) + "\n").encode())
+        conn.settimeout(2.0)
+        try:
+            while True:
+                line = conn.recv(65536)
+                if not line:
+                    break
+                for row in line.splitlines():
+                    print(row.decode("utf-8", "replace"))
+                    if b'"state"' in row:
+                        return 0
+        except socket.timeout:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

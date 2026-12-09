@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Shell",
+    "KPlugin": {
+        "Id": "end4-plasma",
+        "Name": "end4 plasma",
+        "Description": "end4 lockscreen theme (kscreenlocker_greet Plasma/Shell KPackage spike; auth stays with KDE PAM)",
+        "License": "GPL-3.0-or-later",
+        "Category": "Shell",
+        "Authors": [
+            {
+                "Name": "end4 contributors"
+            }
+        ],
+        "Website": ""
+    },
+    "X-Plasma-APIVersion": "2",
+    "X-KDE-ParentApp": "org.kde.plasmashell"
+}

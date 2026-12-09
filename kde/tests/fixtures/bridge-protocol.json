@@ -1,0 +1,1640 @@
+{
+  "schemaVersion": 1,
+  "protocol": "end4-kwin-bridge",
+  "protocolVersion": 1,
+  "frozenFrom": {
+    "python": "kde/bin/end4-kwin-bridge",
+    "kwinScript": "kde/kwin/end4-pc-bridge/contents/code/main.js",
+    "qmlClient": "kde/overlay/services/KWinBridge.qml"
+  },
+  "environment": {
+    "runtimeDir": "$XDG_RUNTIME_DIR/end4-kde",
+    "socketPath": "$XDG_RUNTIME_DIR/end4-kde/bridge.sock",
+    "statePath": "$XDG_RUNTIME_DIR/end4-kde/state.json",
+    "pidPath": "$XDG_RUNTIME_DIR/end4-kde/daemon.pid",
+    "scriptDir": "$XDG_RUNTIME_DIR/end4-kde/scripts",
+    "installedScriptPath": "$XDG_DATA_HOME/kwin/scripts/end4-pc-bridge/contents/code/main.js",
+    "socketMode": "0600",
+    "socketBacklog": 8,
+    "socketReadBuffer": 65536,
+    "clientTimeoutSeconds": 2.0,
+    "scriptCleanupDelayMs": 1500,
+    "launcherDedupeSeconds": 0.35
+  },
+  "dbus": {
+    "service": "org.end4.KWinBridge",
+    "objectPath": "/State",
+    "interface": "org.end4.KWinBridge",
+    "requestNameFlags": [
+      "DoNotQueue"
+    ],
+    "methods": [
+      {
+        "name": "PushState",
+        "in": "s",
+        "out": "",
+        "handler": "push_state",
+        "emittedBy": "main.js snapshot()"
+      },
+      {
+        "name": "WindowActivated",
+        "in": "s",
+        "out": "",
+        "handler": "window_activated",
+        "emittedBy": "main.js windowActivated signal"
+      },
+      {
+        "name": "ShortcutPressed",
+        "in": "s",
+        "out": "",
+        "handler": "shortcut_pressed",
+        "emittedBy": "main.js sendShortcut()"
+      },
+      {
+        "name": "Update",
+        "in": "s",
+        "out": "",
+        "handler": "push_state",
+        "rustOnlyAlias": true,
+        "note": "forward-compatible alias; main.js sends PushState"
+      },
+      {
+        "name": "Shortcut",
+        "in": "s",
+        "out": "",
+        "handler": "shortcut_pressed",
+        "rustOnlyAlias": true,
+        "note": "forward-compatible alias; main.js sends ShortcutPressed"
+      }
+    ],
+    "consumedSignals": [
+      {
+        "service": "org.kde.kglobalaccel",
+        "path": "/component/end4",
+        "interface": "org.kde.kglobalaccel.Component",
+        "member": "globalShortcutPressed",
+        "filter": "component == 'end4' && shortcut == 'launcher'",
+        "emits": {
+          "type": "shortcut",
+          "name": "launcher"
+        },
+        "prints": "launcher pressed"
+      },
+      {
+        "service": "org.kde.kglobalaccel",
+        "path": "/component/kwin",
+        "interface": "org.kde.kglobalaccel.Component",
+        "member": "globalShortcutReleased",
+        "filter": "component/shortcut in {(kwin,end4-launcher),(end4,launcher)}",
+        "emits": {
+          "type": "shortcut",
+          "name": "launcher"
+        },
+        "prints": "shortcut released: {component}/{shortcut}"
+      },
+      {
+        "service": "org.kde.kglobalaccel",
+        "path": "/component/end4",
+        "interface": "org.kde.kglobalaccel.Component",
+        "member": "globalShortcutReleased",
+        "filter": "component/shortcut in {(kwin,end4-launcher),(end4,launcher)}",
+        "emits": {
+          "type": "shortcut",
+          "name": "launcher"
+        },
+        "prints": "shortcut released: {component}/{shortcut}"
+      }
+    ],
+    "kwinService": "org.kde.KWin",
+    "kwinInterfaces": {
+      "root": {
+        "path": "/KWin",
+        "interface": "org.kde.KWin",
+        "methods": {
+          "setCurrentDesktop": {
+            "in": "i",
+            "out": ""
+          },
+          "nextDesktop": {
+            "in": "",
+            "out": ""
+          },
+          "previousDesktop": {
+            "in": "",
+            "out": ""
+          }
+        }
+      },
+      "scripting": {
+        "path": "/Scripting",
+        "interface": "org.kde.kwin.Scripting",
+        "methods": {
+          "loadScript": {
+            "in": "ss",
+            "out": ""
+          },
+          "unloadScript": {
+            "in": "s",
+            "out": ""
+          },
+          "start": {
+            "in": "",
+            "out": ""
+          }
+        }
+      }
+    },
+    "prints": {
+      "listening": "end4-kwin-bridge: listening on {socketPath}",
+      "launcherRegistered": "launcher shortcut registered on Super",
+      "launcherFailed": "launcher shortcut registration failed: {error}",
+      "moveShortcutFailed": "move desktop shortcut {index} setup failed: {error}",
+      "shortcutPressed": "shortcut pressed: {name}",
+      "launcherPressed": "launcher pressed",
+      "shortcutReleased": "shortcut released: {component}/{shortcut}"
+    }
+  },
+  "socket": {
+    "transport": "AF_UNIX SOCK_STREAM NDJSON (one JSON object per '\\n')",
+    "serverToClient": [
+      {
+        "type": "state",
+        "data": "<normalized state object>"
+      },
+      {
+        "type": "shortcut",
+        "name": "launcher"
+      },
+      {
+        "type": "event",
+        "name": "windowActivated",
+        "windowId": "<internalId>"
+      },
+      {
+        "type": "ack",
+        "cmd": "ping",
+        "data": {
+          "pong": true
+        }
+      },
+      {
+        "type": "ack",
+        "cmd": "reloadScript",
+        "data": {
+          "loaded": "<path>"
+        }
+      },
+      {
+        "type": "error",
+        "error": "bad json: <decoder message>"
+      },
+      {
+        "type": "error",
+        "cmd": "nope",
+        "error": "unknown command: nope"
+      },
+      {
+        "type": "error",
+        "cmd": null,
+        "error": "unknown command: None"
+      }
+    ],
+    "clientToServer": [
+      {
+        "cmd": "ping"
+      },
+      {
+        "cmd": "focusWindow",
+        "id": "139647412936112"
+      },
+      {
+        "cmd": "switchDesktop",
+        "index": 2
+      }
+    ],
+    "notes": [
+      "New clients immediately receive the cached state (sorted keys) when one exists.",
+      "Commands with a null result emit no ack at all (window operations).",
+      "Ack/error lines are only sent to the requesting client; state/shortcut/event are broadcast.",
+      "The one-shot CLI exits 0 after 2s idle or as soon as a line containing '\"state\"' arrives."
+    ]
+  },
+  "stateNormalization": {
+    "shellWindowClasses": [
+      "quickshell",
+      "org.quickshell"
+    ],
+    "rules": [
+      "parse JSON; on TypeError/ValueError return the raw payload unchanged",
+      "non-object JSON (array/int/...) raises TypeError/AttributeError to the caller",
+      "drop top-level 'timestamp'",
+      "if 'windows' is not a list, return the ORIGINAL payload (timestamp included)",
+      "drop windows whose str(class).lower() is exactly quickshell or org.quickshell",
+      "re-serialize compact (',', ':') with ensure_ascii, preserving input key order"
+    ],
+    "cases": [
+      {
+        "name": "already-compact",
+        "input": "{\"windows\":[{\"id\":\"1\",\"title\":\"Mozilla Firefox\",\"class\":\"firefox\",\"appId\":\"firefox\",\"desktopIndex\":1,\"output\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1280,\"height\":720,\"minimized\":false,\"fullscreen\":false,\"sticky\":false,\"keepAbove\":false,\"skipTaskbar\":false,\"stackOrder\":0,\"active\":true}],\"desktops\":[{\"id\":\"desktop-1\",\"name\":\"Desktop 1\",\"index\":1},{\"id\":\"desktop-2\",\"name\":\"Desktop 2\",\"index\":2}],\"activeDesktopIndex\":1,\"outputs\":[{\"name\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1,\"reservedLeft\":0,\"reservedTop\":0,\"reservedRight\":0,\"reservedBottom\":0}],\"activeOutput\":\"Virtual-1\",\"activeWindowId\":\"1\",\"activity\":\"00000000-0000-0000-0000-000000000000\"}",
+        "note": "",
+        "expect": "{\"windows\":[{\"id\":\"1\",\"title\":\"Mozilla Firefox\",\"class\":\"firefox\",\"appId\":\"firefox\",\"desktopIndex\":1,\"output\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1280,\"height\":720,\"minimized\":false,\"fullscreen\":false,\"sticky\":false,\"keepAbove\":false,\"skipTaskbar\":false,\"stackOrder\":0,\"active\":true}],\"desktops\":[{\"id\":\"desktop-1\",\"name\":\"Desktop 1\",\"index\":1},{\"id\":\"desktop-2\",\"name\":\"Desktop 2\",\"index\":2}],\"activeDesktopIndex\":1,\"outputs\":[{\"name\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1,\"reservedLeft\":0,\"reservedTop\":0,\"reservedRight\":0,\"reservedBottom\":0}],\"activeOutput\":\"Virtual-1\",\"activeWindowId\":\"1\",\"activity\":\"00000000-0000-0000-0000-000000000000\"}",
+        "expectParsed": {
+          "windows": [
+            {
+              "id": "1",
+              "title": "Mozilla Firefox",
+              "class": "firefox",
+              "appId": "firefox",
+              "desktopIndex": 1,
+              "output": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 720,
+              "minimized": false,
+              "fullscreen": false,
+              "sticky": false,
+              "keepAbove": false,
+              "skipTaskbar": false,
+              "stackOrder": 0,
+              "active": true
+            }
+          ],
+          "desktops": [
+            {
+              "id": "desktop-1",
+              "name": "Desktop 1",
+              "index": 1
+            },
+            {
+              "id": "desktop-2",
+              "name": "Desktop 2",
+              "index": 2
+            }
+          ],
+          "activeDesktopIndex": 1,
+          "outputs": [
+            {
+              "name": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1920,
+              "height": 1080,
+              "scale": 1,
+              "reservedLeft": 0,
+              "reservedTop": 0,
+              "reservedRight": 0,
+              "reservedBottom": 0
+            }
+          ],
+          "activeOutput": "Virtual-1",
+          "activeWindowId": "1",
+          "activity": "00000000-0000-0000-0000-000000000000"
+        }
+      },
+      {
+        "name": "whitespace-reformatted",
+        "input": "{\n  \"windows\": [\n    {\n      \"id\": \"1\",\n      \"title\": \"Mozilla Firefox\",\n      \"class\": \"firefox\",\n      \"appId\": \"firefox\",\n      \"desktopIndex\": 1,\n      \"output\": \"Virtual-1\",\n      \"x\": 0,\n      \"y\": 0,\n      \"width\": 1280,\n      \"height\": 720,\n      \"minimized\": false,\n      \"fullscreen\": false,\n      \"sticky\": false,\n      \"keepAbove\": false,\n      \"skipTaskbar\": false,\n      \"stackOrder\": 0,\n      \"active\": true\n    }\n  ],\n  \"desktops\": [\n    {\n      \"id\": \"desktop-1\",\n      \"name\": \"Desktop 1\",\n      \"index\": 1\n    },\n    {\n      \"id\": \"desktop-2\",\n      \"name\": \"Desktop 2\",\n      \"index\": 2\n    }\n  ],\n  \"activeDesktopIndex\": 1,\n  \"outputs\": [\n    {\n      \"name\": \"Virtual-1\",\n      \"x\": 0,\n      \"y\": 0,\n      \"width\": 1920,\n      \"height\": 1080,\n      \"scale\": 1,\n      \"reservedLeft\": 0,\n      \"reservedTop\": 0,\n      \"reservedRight\": 0,\n      \"reservedBottom\": 0\n    }\n  ],\n  \"activeOutput\": \"Virtual-1\",\n  \"activeWindowId\": \"1\",\n  \"activity\": \"00000000-0000-0000-0000-000000000000\"\n}",
+        "note": "re-serialized compact",
+        "expect": "{\"windows\":[{\"id\":\"1\",\"title\":\"Mozilla Firefox\",\"class\":\"firefox\",\"appId\":\"firefox\",\"desktopIndex\":1,\"output\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1280,\"height\":720,\"minimized\":false,\"fullscreen\":false,\"sticky\":false,\"keepAbove\":false,\"skipTaskbar\":false,\"stackOrder\":0,\"active\":true}],\"desktops\":[{\"id\":\"desktop-1\",\"name\":\"Desktop 1\",\"index\":1},{\"id\":\"desktop-2\",\"name\":\"Desktop 2\",\"index\":2}],\"activeDesktopIndex\":1,\"outputs\":[{\"name\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1,\"reservedLeft\":0,\"reservedTop\":0,\"reservedRight\":0,\"reservedBottom\":0}],\"activeOutput\":\"Virtual-1\",\"activeWindowId\":\"1\",\"activity\":\"00000000-0000-0000-0000-000000000000\"}",
+        "expectParsed": {
+          "windows": [
+            {
+              "id": "1",
+              "title": "Mozilla Firefox",
+              "class": "firefox",
+              "appId": "firefox",
+              "desktopIndex": 1,
+              "output": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 720,
+              "minimized": false,
+              "fullscreen": false,
+              "sticky": false,
+              "keepAbove": false,
+              "skipTaskbar": false,
+              "stackOrder": 0,
+              "active": true
+            }
+          ],
+          "desktops": [
+            {
+              "id": "desktop-1",
+              "name": "Desktop 1",
+              "index": 1
+            },
+            {
+              "id": "desktop-2",
+              "name": "Desktop 2",
+              "index": 2
+            }
+          ],
+          "activeDesktopIndex": 1,
+          "outputs": [
+            {
+              "name": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1920,
+              "height": 1080,
+              "scale": 1,
+              "reservedLeft": 0,
+              "reservedTop": 0,
+              "reservedRight": 0,
+              "reservedBottom": 0
+            }
+          ],
+          "activeOutput": "Virtual-1",
+          "activeWindowId": "1",
+          "activity": "00000000-0000-0000-0000-000000000000"
+        }
+      },
+      {
+        "name": "timestamp-dropped",
+        "input": "{\"windows\": [{\"id\": \"1\", \"title\": \"Mozilla Firefox\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\", \"timestamp\": 1765000000123}",
+        "note": "timestamp is not state",
+        "expect": "{\"windows\":[{\"id\":\"1\",\"title\":\"Mozilla Firefox\",\"class\":\"firefox\",\"appId\":\"firefox\",\"desktopIndex\":1,\"output\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1280,\"height\":720,\"minimized\":false,\"fullscreen\":false,\"sticky\":false,\"keepAbove\":false,\"skipTaskbar\":false,\"stackOrder\":0,\"active\":true}],\"desktops\":[{\"id\":\"desktop-1\",\"name\":\"Desktop 1\",\"index\":1},{\"id\":\"desktop-2\",\"name\":\"Desktop 2\",\"index\":2}],\"activeDesktopIndex\":1,\"outputs\":[{\"name\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1,\"reservedLeft\":0,\"reservedTop\":0,\"reservedRight\":0,\"reservedBottom\":0}],\"activeOutput\":\"Virtual-1\",\"activeWindowId\":\"1\",\"activity\":\"00000000-0000-0000-0000-000000000000\"}",
+        "expectParsed": {
+          "windows": [
+            {
+              "id": "1",
+              "title": "Mozilla Firefox",
+              "class": "firefox",
+              "appId": "firefox",
+              "desktopIndex": 1,
+              "output": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 720,
+              "minimized": false,
+              "fullscreen": false,
+              "sticky": false,
+              "keepAbove": false,
+              "skipTaskbar": false,
+              "stackOrder": 0,
+              "active": true
+            }
+          ],
+          "desktops": [
+            {
+              "id": "desktop-1",
+              "name": "Desktop 1",
+              "index": 1
+            },
+            {
+              "id": "desktop-2",
+              "name": "Desktop 2",
+              "index": 2
+            }
+          ],
+          "activeDesktopIndex": 1,
+          "outputs": [
+            {
+              "name": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1920,
+              "height": 1080,
+              "scale": 1,
+              "reservedLeft": 0,
+              "reservedTop": 0,
+              "reservedRight": 0,
+              "reservedBottom": 0
+            }
+          ],
+          "activeOutput": "Virtual-1",
+          "activeWindowId": "1",
+          "activity": "00000000-0000-0000-0000-000000000000"
+        }
+      },
+      {
+        "name": "shell-windows-filtered",
+        "input": "{\"windows\": [{\"id\": \"1\", \"title\": \"Mozilla Firefox\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}, {\"id\": \"2\", \"title\": \"tooltip\", \"class\": \"quickshell\", \"appId\": \"quickshell\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}, {\"id\": \"3\", \"title\": \"preview\", \"class\": \"org.quickshell\", \"appId\": \"org.quickshell\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}, {\"id\": \"4\", \"title\": \"case-insensitive\", \"class\": \"QuickShell\", \"appId\": \"QuickShell\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}, {\"id\": \"5\", \"title\": \"kept: not an exact class\", \"class\": \"Quickshell-preview\", \"appId\": \"Quickshell-preview\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\"}",
+        "note": "exact class match, case-insensitive",
+        "expect": "{\"windows\":[{\"id\":\"1\",\"title\":\"Mozilla Firefox\",\"class\":\"firefox\",\"appId\":\"firefox\",\"desktopIndex\":1,\"output\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1280,\"height\":720,\"minimized\":false,\"fullscreen\":false,\"sticky\":false,\"keepAbove\":false,\"skipTaskbar\":false,\"stackOrder\":0,\"active\":true},{\"id\":\"5\",\"title\":\"kept: not an exact class\",\"class\":\"Quickshell-preview\",\"appId\":\"Quickshell-preview\",\"desktopIndex\":1,\"output\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1280,\"height\":720,\"minimized\":false,\"fullscreen\":false,\"sticky\":false,\"keepAbove\":false,\"skipTaskbar\":false,\"stackOrder\":0,\"active\":true}],\"desktops\":[{\"id\":\"desktop-1\",\"name\":\"Desktop 1\",\"index\":1},{\"id\":\"desktop-2\",\"name\":\"Desktop 2\",\"index\":2}],\"activeDesktopIndex\":1,\"outputs\":[{\"name\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1,\"reservedLeft\":0,\"reservedTop\":0,\"reservedRight\":0,\"reservedBottom\":0}],\"activeOutput\":\"Virtual-1\",\"activeWindowId\":\"1\",\"activity\":\"00000000-0000-0000-0000-000000000000\"}",
+        "expectParsed": {
+          "windows": [
+            {
+              "id": "1",
+              "title": "Mozilla Firefox",
+              "class": "firefox",
+              "appId": "firefox",
+              "desktopIndex": 1,
+              "output": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 720,
+              "minimized": false,
+              "fullscreen": false,
+              "sticky": false,
+              "keepAbove": false,
+              "skipTaskbar": false,
+              "stackOrder": 0,
+              "active": true
+            },
+            {
+              "id": "5",
+              "title": "kept: not an exact class",
+              "class": "Quickshell-preview",
+              "appId": "Quickshell-preview",
+              "desktopIndex": 1,
+              "output": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 720,
+              "minimized": false,
+              "fullscreen": false,
+              "sticky": false,
+              "keepAbove": false,
+              "skipTaskbar": false,
+              "stackOrder": 0,
+              "active": true
+            }
+          ],
+          "desktops": [
+            {
+              "id": "desktop-1",
+              "name": "Desktop 1",
+              "index": 1
+            },
+            {
+              "id": "desktop-2",
+              "name": "Desktop 2",
+              "index": 2
+            }
+          ],
+          "activeDesktopIndex": 1,
+          "outputs": [
+            {
+              "name": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1920,
+              "height": 1080,
+              "scale": 1,
+              "reservedLeft": 0,
+              "reservedTop": 0,
+              "reservedRight": 0,
+              "reservedBottom": 0
+            }
+          ],
+          "activeOutput": "Virtual-1",
+          "activeWindowId": "1",
+          "activity": "00000000-0000-0000-0000-000000000000"
+        }
+      },
+      {
+        "name": "windows-not-list",
+        "input": "{\"windows\": {\"nope\": true}, \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\"}",
+        "note": "payload returned unchanged, timestamp kept",
+        "expect": "{\"windows\": {\"nope\": true}, \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\"}",
+        "expectParsed": {
+          "windows": {
+            "nope": true
+          },
+          "desktops": [
+            {
+              "id": "desktop-1",
+              "name": "Desktop 1",
+              "index": 1
+            },
+            {
+              "id": "desktop-2",
+              "name": "Desktop 2",
+              "index": 2
+            }
+          ],
+          "activeDesktopIndex": 1,
+          "outputs": [
+            {
+              "name": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1920,
+              "height": 1080,
+              "scale": 1,
+              "reservedLeft": 0,
+              "reservedTop": 0,
+              "reservedRight": 0,
+              "reservedBottom": 0
+            }
+          ],
+          "activeOutput": "Virtual-1",
+          "activeWindowId": "1",
+          "activity": "00000000-0000-0000-0000-000000000000"
+        }
+      },
+      {
+        "name": "windows-missing",
+        "input": "{\"desktops\": [], \"timestamp\": 5}",
+        "note": "payload returned unchanged",
+        "expect": "{\"desktops\": [], \"timestamp\": 5}",
+        "expectParsed": {
+          "desktops": [],
+          "timestamp": 5
+        }
+      },
+      {
+        "name": "invalid-json",
+        "input": "{not json",
+        "note": "payload returned unchanged",
+        "expect": "{not json",
+        "expectRaw": "{not json"
+      },
+      {
+        "name": "non-object-array",
+        "input": "[]",
+        "note": "list has no .pop(str): TypeError",
+        "nonObjectError": "TypeError"
+      },
+      {
+        "name": "non-object-int",
+        "input": "123",
+        "note": "int has no .pop: AttributeError",
+        "nonObjectError": "AttributeError"
+      },
+      {
+        "name": "unicode-escaped",
+        "input": "{\"windows\": [{\"id\": \"1\", \"title\": \"Caf\u00e9 \u2014 \u65e5\u672c\u8a9e \ud83d\ude80\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\"}",
+        "note": "ensure_ascii default",
+        "expect": "{\"windows\":[{\"id\":\"1\",\"title\":\"Caf\\u00e9 \\u2014 \\u65e5\\u672c\\u8a9e \\ud83d\\ude80\",\"class\":\"firefox\",\"appId\":\"firefox\",\"desktopIndex\":1,\"output\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1280,\"height\":720,\"minimized\":false,\"fullscreen\":false,\"sticky\":false,\"keepAbove\":false,\"skipTaskbar\":false,\"stackOrder\":0,\"active\":true}],\"desktops\":[{\"id\":\"desktop-1\",\"name\":\"Desktop 1\",\"index\":1},{\"id\":\"desktop-2\",\"name\":\"Desktop 2\",\"index\":2}],\"activeDesktopIndex\":1,\"outputs\":[{\"name\":\"Virtual-1\",\"x\":0,\"y\":0,\"width\":1920,\"height\":1080,\"scale\":1,\"reservedLeft\":0,\"reservedTop\":0,\"reservedRight\":0,\"reservedBottom\":0}],\"activeOutput\":\"Virtual-1\",\"activeWindowId\":\"1\",\"activity\":\"00000000-0000-0000-0000-000000000000\"}",
+        "expectParsed": {
+          "windows": [
+            {
+              "id": "1",
+              "title": "Caf\u00e9 \u2014 \u65e5\u672c\u8a9e \ud83d\ude80",
+              "class": "firefox",
+              "appId": "firefox",
+              "desktopIndex": 1,
+              "output": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 720,
+              "minimized": false,
+              "fullscreen": false,
+              "sticky": false,
+              "keepAbove": false,
+              "skipTaskbar": false,
+              "stackOrder": 0,
+              "active": true
+            }
+          ],
+          "desktops": [
+            {
+              "id": "desktop-1",
+              "name": "Desktop 1",
+              "index": 1
+            },
+            {
+              "id": "desktop-2",
+              "name": "Desktop 2",
+              "index": 2
+            }
+          ],
+          "activeDesktopIndex": 1,
+          "outputs": [
+            {
+              "name": "Virtual-1",
+              "x": 0,
+              "y": 0,
+              "width": 1920,
+              "height": 1080,
+              "scale": 1,
+              "reservedLeft": 0,
+              "reservedTop": 0,
+              "reservedRight": 0,
+              "reservedBottom": 0
+            }
+          ],
+          "activeOutput": "Virtual-1",
+          "activeWindowId": "1",
+          "activity": "00000000-0000-0000-0000-000000000000"
+        }
+      }
+    ]
+  },
+  "canonicalization": {
+    "sortKeys": true,
+    "separators": [
+      ",",
+      ":"
+    ],
+    "use": "duplicate suppression only",
+    "cases": [
+      {
+        "name": "sorted-compact",
+        "input": "{\"b\":1,\"a\":{\"d\":2,\"c\":3}}",
+        "expect": "{\"a\":{\"c\":3,\"d\":2},\"b\":1}"
+      },
+      {
+        "name": "whitespace",
+        "input": "{ \"a\" : [ 1, 2 ] }",
+        "expect": "{\"a\":[1,2]}"
+      }
+    ],
+    "dedup": [
+      {
+        "name": "identical",
+        "first": "{\"windows\": [{\"id\": \"1\", \"title\": \"Mozilla Firefox\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\"}",
+        "second": "{\"windows\": [{\"id\": \"1\", \"title\": \"Mozilla Firefox\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\"}",
+        "emitSecond": false,
+        "note": "same snapshot"
+      },
+      {
+        "name": "timestamp-only",
+        "first": "{\"windows\": [{\"id\": \"1\", \"title\": \"Mozilla Firefox\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\", \"timestamp\": 1}",
+        "second": "{\"windows\": [{\"id\": \"1\", \"title\": \"Mozilla Firefox\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\", \"timestamp\": 2}",
+        "emitSecond": false,
+        "note": "timestamp dropped before dedupe"
+      },
+      {
+        "name": "key-order",
+        "first": "{\"a\": 1, \"b\": 2}",
+        "second": "{\"b\": 2, \"a\": 1}",
+        "emitSecond": false,
+        "note": "canonical sort"
+      },
+      {
+        "name": "shell-window-animation",
+        "first": "{\"windows\": [{\"id\": \"1\", \"title\": \"Mozilla Firefox\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}, {\"id\": \"2\", \"title\": \"Mozilla Firefox\", \"class\": \"quickshell\", \"appId\": \"quickshell\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\"}",
+        "second": "{\"windows\": [{\"id\": \"1\", \"title\": \"Mozilla Firefox\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}, {\"id\": \"3\", \"title\": \"Mozilla Firefox\", \"class\": \"org.quickshell\", \"appId\": \"org.quickshell\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\"}",
+        "emitSecond": false,
+        "note": "both snapshots collapse to the same filtered state"
+      },
+      {
+        "name": "title-change",
+        "first": "{\"windows\": [{\"id\": \"1\", \"title\": \"Mozilla Firefox\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\"}",
+        "second": "{\"windows\": [{\"id\": \"1\", \"title\": \"Other\", \"class\": \"firefox\", \"appId\": \"firefox\", \"desktopIndex\": 1, \"output\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1280, \"height\": 720, \"minimized\": false, \"fullscreen\": false, \"sticky\": false, \"keepAbove\": false, \"skipTaskbar\": false, \"stackOrder\": 0, \"active\": true}], \"desktops\": [{\"id\": \"desktop-1\", \"name\": \"Desktop 1\", \"index\": 1}, {\"id\": \"desktop-2\", \"name\": \"Desktop 2\", \"index\": 2}], \"activeDesktopIndex\": 1, \"outputs\": [{\"name\": \"Virtual-1\", \"x\": 0, \"y\": 0, \"width\": 1920, \"height\": 1080, \"scale\": 1, \"reservedLeft\": 0, \"reservedTop\": 0, \"reservedRight\": 0, \"reservedBottom\": 0}], \"activeOutput\": \"Virtual-1\", \"activeWindowId\": \"1\", \"activity\": \"00000000-0000-0000-0000-000000000000\"}",
+        "emitSecond": true,
+        "note": "real change emits"
+      }
+    ]
+  },
+  "cli": {
+    "defaultCommand": "daemon",
+    "positionals": [
+      "command",
+      "payload"
+    ],
+    "payloadMerge": "json.loads(payload) merged over {'cmd': command}",
+    "missingSocket": {
+      "stderr": "bridge socket missing: {socketPath}",
+      "exitCode": 1
+    },
+    "helpText": "usage: end4-kwin-bridge [-h] [command] [payload]\n\npositional arguments:\n  command\n  payload\n\noptions:\n  -h, --help  show this help message and exit\n",
+    "badFlag": {
+      "stderr": "usage: end4-kwin-bridge [-h] [command] [payload]\nend4-kwin-bridge: error: unrecognized arguments: --nope\n",
+      "exitCode": 2
+    },
+    "extraPositional": {
+      "stderr": "usage: end4-kwin-bridge [-h] [command] [payload]\nend4-kwin-bridge: error: unrecognized arguments: c\n",
+      "exitCode": 2
+    },
+    "exitCodes": {
+      "help": 0,
+      "socketMissing": 1,
+      "argparseError": 2,
+      "success": 0
+    }
+  },
+  "commands": [
+    {
+      "name": "ping",
+      "input": {
+        "cmd": "ping"
+      },
+      "note": "",
+      "ack": {
+        "pong": true
+      },
+      "scripts": [],
+      "busCalls": []
+    },
+    {
+      "name": "switchDesktop",
+      "input": {
+        "cmd": "switchDesktop",
+        "index": 2
+      },
+      "note": "org.kde.KWin /KWin setCurrentDesktop",
+      "ack": {
+        "index": 2
+      },
+      "scripts": [],
+      "busCalls": [
+        {
+          "destination": "org.kde.KWin",
+          "path": "/KWin",
+          "interface": "org.kde.KWin",
+          "member": "setCurrentDesktop",
+          "args": [
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "name": "desktopDelta-default",
+      "input": {
+        "cmd": "desktopDelta"
+      },
+      "note": "",
+      "ack": {
+        "delta": 1
+      },
+      "scripts": [],
+      "busCalls": [
+        {
+          "destination": "org.kde.KWin",
+          "path": "/KWin",
+          "interface": "org.kde.KWin",
+          "member": "nextDesktop",
+          "args": []
+        }
+      ]
+    },
+    {
+      "name": "desktopDelta-negative",
+      "input": {
+        "cmd": "desktopDelta",
+        "delta": -1
+      },
+      "note": "",
+      "ack": {
+        "delta": -1
+      },
+      "scripts": [],
+      "busCalls": [
+        {
+          "destination": "org.kde.KWin",
+          "path": "/KWin",
+          "interface": "org.kde.KWin",
+          "member": "previousDesktop",
+          "args": []
+        }
+      ]
+    },
+    {
+      "name": "desktopDelta-zero",
+      "input": {
+        "cmd": "desktopDelta",
+        "delta": 0
+      },
+      "note": "delta>0 else previous",
+      "ack": {
+        "delta": 0
+      },
+      "scripts": [],
+      "busCalls": [
+        {
+          "destination": "org.kde.KWin",
+          "path": "/KWin",
+          "interface": "org.kde.KWin",
+          "member": "previousDesktop",
+          "args": []
+        }
+      ]
+    },
+    {
+      "name": "focusWindow",
+      "input": {
+        "cmd": "focusWindow",
+        "id": "139647412936112"
+      },
+      "note": "",
+      "ack": null,
+      "scripts": [
+        "const target = \"139647412936112\";\nconst w = workspace.windowList().find(w => String(w.internalId) === target);\nif (!w) { console.warn('[end4 cmd] window not found ' + target); }\nelse {\n  workspace.activeWindow = w;\n}\n"
+      ],
+      "busCalls": []
+    },
+    {
+      "name": "closeWindow",
+      "input": {
+        "cmd": "closeWindow",
+        "id": "139647412936112"
+      },
+      "note": "",
+      "ack": null,
+      "scripts": [
+        "const target = \"139647412936112\";\nconst w = workspace.windowList().find(w => String(w.internalId) === target);\nif (!w) { console.warn('[end4 cmd] window not found ' + target); }\nelse {\n  w.closeWindow();\n}\n"
+      ],
+      "busCalls": []
+    },
+    {
+      "name": "minimizeWindow",
+      "input": {
+        "cmd": "minimizeWindow",
+        "id": "139647412936112"
+      },
+      "note": "",
+      "ack": null,
+      "scripts": [
+        "const target = \"139647412936112\";\nconst w = workspace.windowList().find(w => String(w.internalId) === target);\nif (!w) { console.warn('[end4 cmd] window not found ' + target); }\nelse {\n  w.minimized = true;\n}\n"
+      ],
+      "busCalls": []
+    },
+    {
+      "name": "maximizeWindow",
+      "input": {
+        "cmd": "maximizeWindow",
+        "id": "139647412936112"
+      },
+      "note": "",
+      "ack": null,
+      "scripts": [
+        "const target = \"139647412936112\";\nconst w = workspace.windowList().find(w => String(w.internalId) === target);\nif (!w) { console.warn('[end4 cmd] window not found ' + target); }\nelse {\n  w.setMaximize(true, true);\n}\n"
+      ],
+      "busCalls": []
+    },
+    {
+      "name": "toggleFullscreen",
+      "input": {
+        "cmd": "toggleFullscreen",
+        "id": "139647412936112"
+      },
+      "note": "",
+      "ack": null,
+      "scripts": [
+        "const target = \"139647412936112\";\nconst w = workspace.windowList().find(w => String(w.internalId) === target);\nif (!w) { console.warn('[end4 cmd] window not found ' + target); }\nelse {\n  w.fullScreen = !w.fullScreen;\n}\n"
+      ],
+      "busCalls": []
+    },
+    {
+      "name": "moveWindowToDesktop",
+      "input": {
+        "cmd": "moveWindowToDesktop",
+        "id": "139647412936112",
+        "index": 3
+      },
+      "note": "",
+      "ack": null,
+      "scripts": [
+        "const target = \"139647412936112\";\nconst w = workspace.windowList().find(w => String(w.internalId) === target);\nif (!w) { console.warn('[end4 cmd] window not found ' + target); }\nelse {\n  const targetNum = 3;\n  const ds = workspace.desktops;\n  if (ds && ds.length > 0) {\n    const target = ds.find(d => d.x11DesktopNumber === targetNum) ?? ((2 >= 0 && 2 < ds.length) ? ds[2] : null);\n    if (target) {\n      if (typeof w.desktops !== 'undefined') { w.desktops = [target]; }\n      else { w.desktop = targetNum; }\n    }\n  } else if (targetNum >= 1) {\n    w.desktop = targetNum;\n  }\n}\n"
+      ],
+      "busCalls": []
+    },
+    {
+      "name": "moveActiveWindowToDesktop",
+      "input": {
+        "cmd": "moveActiveWindowToDesktop",
+        "index": 2
+      },
+      "note": "",
+      "ack": null,
+      "scripts": [
+        "const w = workspace.activeWindow;\nif (!w) { console.warn('[end4 cmd] no active window'); }\nelse {\n  const targetNum = 2;\n  const ds = workspace.desktops;\n  if (ds && ds.length > 0) {\n    const target = ds.find(d => d.x11DesktopNumber === targetNum) ?? ((1 >= 0 && 1 < ds.length) ? ds[1] : null);\n    if (target) {\n      if (typeof w.desktops !== 'undefined') { w.desktops = [target]; }\n      else { w.desktop = targetNum; }\n    }\n  } else if (targetNum >= 1) {\n    w.desktop = targetNum;\n  }\n}\n"
+      ],
+      "busCalls": []
+    },
+    {
+      "name": "moveWindowToPosition",
+      "input": {
+        "cmd": "moveWindowToPosition",
+        "id": "139647412936112",
+        "x": 120,
+        "y": -8
+      },
+      "note": "",
+      "ack": null,
+      "scripts": [
+        "const target = \"139647412936112\";\nconst w = workspace.windowList().find(w => String(w.internalId) === target);\nif (!w) { console.warn('[end4 cmd] window not found ' + target); }\nelse {\n  const g = w.frameGeometry;\n  w.frameGeometry = { x: 120, y: -8, width: g.width, height: g.height };\n}\n"
+      ],
+      "busCalls": []
+    },
+    {
+      "name": "focusWindow-js-escaping",
+      "input": {
+        "cmd": "focusWindow",
+        "id": "q\"uote\\back\nnl\u2028ls\u2029ps\ttab"
+      },
+      "note": "UID with quote, backslash, newline, tab, U+2028 and U+2029 must stay one JS string literal",
+      "ack": null,
+      "scripts": [
+        "const target = \"q\\\"uote\\\\back\\nnl\\u2028ls\\u2029ps\\ttab\";\nconst w = workspace.windowList().find(w => String(w.internalId) === target);\nif (!w) { console.warn('[end4 cmd] window not found ' + target); }\nelse {\n  workspace.activeWindow = w;\n}\n"
+      ],
+      "busCalls": []
+    },
+    {
+      "name": "reloadScript",
+      "input": {
+        "cmd": "reloadScript"
+      },
+      "note": "unloadScript(s), loadScript(path,name), start()",
+      "ack": {
+        "loaded": "$XDG_DATA_HOME/kwin/scripts/end4-pc-bridge/contents/code/main.js"
+      },
+      "scripts": [],
+      "busCalls": [
+        {
+          "destination": "org.kde.KWin",
+          "path": "/Scripting",
+          "interface": "org.kde.kwin.Scripting",
+          "member": "unloadScript",
+          "signature": "s",
+          "args": [
+            "end4-pc-bridge"
+          ]
+        },
+        {
+          "destination": "org.kde.KWin",
+          "path": "/Scripting",
+          "interface": "org.kde.kwin.Scripting",
+          "member": "loadScript",
+          "signature": "ss",
+          "args": [
+            "$XDG_DATA_HOME/kwin/scripts/end4-pc-bridge/contents/code/main.js",
+            "end4-pc-bridge"
+          ]
+        },
+        {
+          "destination": "org.kde.KWin",
+          "path": "/Scripting",
+          "interface": "org.kde.kwin.Scripting",
+          "member": "start",
+          "signature": "",
+          "args": []
+        },
+        {
+          "destination": "org.kde.kglobalaccel",
+          "path": "/kglobalaccel",
+          "interface": "org.kde.KGlobalAccel",
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-1",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "destination": "org.kde.kglobalaccel",
+          "path": "/kglobalaccel",
+          "interface": "org.kde.KGlobalAccel",
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-2",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "destination": "org.kde.kglobalaccel",
+          "path": "/kglobalaccel",
+          "interface": "org.kde.KGlobalAccel",
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-3",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "destination": "org.kde.kglobalaccel",
+          "path": "/kglobalaccel",
+          "interface": "org.kde.KGlobalAccel",
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-4",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "destination": "org.kde.kglobalaccel",
+          "path": "/kglobalaccel",
+          "interface": "org.kde.KGlobalAccel",
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-5",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "destination": "org.kde.kglobalaccel",
+          "path": "/kglobalaccel",
+          "interface": "org.kde.KGlobalAccel",
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-6",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "destination": "org.kde.kglobalaccel",
+          "path": "/kglobalaccel",
+          "interface": "org.kde.KGlobalAccel",
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-7",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "destination": "org.kde.kglobalaccel",
+          "path": "/kglobalaccel",
+          "interface": "org.kde.KGlobalAccel",
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-8",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "destination": "org.kde.kglobalaccel",
+          "path": "/kglobalaccel",
+          "interface": "org.kde.KGlobalAccel",
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-9",
+              "",
+              ""
+            ]
+          ]
+        }
+      ],
+      "resetsMoveShortcutsReady": true
+    },
+    {
+      "name": "state-not-a-subcommand",
+      "input": {
+        "cmd": "state"
+      },
+      "note": "frozen: forwards to daemon, unknown command",
+      "error": "unknown command: state",
+      "errorType": "ValueError"
+    },
+    {
+      "name": "unknown-command",
+      "input": {
+        "cmd": "nope"
+      },
+      "note": "",
+      "error": "unknown command: nope",
+      "errorType": "ValueError"
+    },
+    {
+      "name": "missing-cmd-field",
+      "input": {},
+      "note": "",
+      "error": "unknown command: None",
+      "errorType": "ValueError"
+    },
+    {
+      "name": "missing-id",
+      "input": {
+        "cmd": "focusWindow"
+      },
+      "note": "",
+      "error": "'id'",
+      "errorType": "KeyError"
+    },
+    {
+      "name": "invalid-desktop-zero",
+      "input": {
+        "cmd": "moveWindowToDesktop",
+        "id": "139647412936112",
+        "index": 0
+      },
+      "note": "",
+      "error": "invalid desktop index: 0",
+      "errorType": "ValueError"
+    },
+    {
+      "name": "invalid-desktop-negative",
+      "input": {
+        "cmd": "moveActiveWindowToDesktop",
+        "index": -2
+      },
+      "note": "",
+      "error": "invalid desktop index: -2",
+      "errorType": "ValueError"
+    },
+    {
+      "name": "switchDesktop-nonint",
+      "input": {
+        "cmd": "switchDesktop",
+        "index": "x"
+      },
+      "note": "",
+      "error": "invalid literal for int() with base 10: 'x'",
+      "errorType": "ValueError"
+    },
+    {
+      "name": "switchDesktop-missing-index",
+      "input": {
+        "cmd": "switchDesktop"
+      },
+      "note": "",
+      "error": "'index'",
+      "errorType": "KeyError"
+    },
+    {
+      "name": "moveWindowToPosition-nonint",
+      "input": {
+        "cmd": "moveWindowToPosition",
+        "id": "139647412936112",
+        "x": "a",
+        "y": 0
+      },
+      "note": "",
+      "error": "invalid literal for int() with base 10: 'a'",
+      "errorType": "ValueError"
+    },
+    {
+      "name": "reloadScript-not-installed",
+      "input": {
+        "cmd": "reloadScript"
+      },
+      "expectedErrorTemplate": "KWin script not installed at $XDG_DATA_HOME/kwin/scripts/end4-pc-bridge/contents/code/main.js"
+    }
+  ],
+  "runKwinScript": {
+    "nameTemplate": "end4cmd{pid}{seq}",
+    "fileTemplate": "{scriptDir}/{name}.js",
+    "load": {
+      "member": "loadScript",
+      "signature": "ss",
+      "args": [
+        "<path>",
+        "<name>"
+      ]
+    },
+    "start": {
+      "member": "start",
+      "signature": ""
+    },
+    "cleanup": {
+      "delayMs": 1500,
+      "unload": {
+        "member": "unloadScript",
+        "signature": "s",
+        "args": [
+          "<name>"
+        ]
+      },
+      "unlink": true
+    },
+    "note": "cleanup is scheduled only after loadScript+start succeed (Python parity)"
+  },
+  "shortcuts": {
+    "launcher": {
+      "actionId": [
+        "end4",
+        "launcher",
+        "end4-pC",
+        "Launcher"
+      ],
+      "doRegister": true,
+      "setShortcutFlag": 2,
+      "keys": [
+        268435488,
+        16777250
+      ],
+      "keyNames": [
+        "Qt::Meta|Qt::Key_Space",
+        "Qt::Meta|Qt::Key_Super_L"
+      ]
+    },
+    "moveWindowToDesktop": {
+      "actionNameTemplate": "end4-move-desktop-{index}",
+      "lookupIdTemplate": [
+        "kwin",
+        "end4-move-desktop-{index}",
+        "",
+        ""
+      ],
+      "setIdTemplate": [
+        "kwin",
+        "end4-move-desktop-{index}",
+        "KWin",
+        "end4-pC: Move window to desktop {index}"
+      ],
+      "setShortcutKeysFlag": 4,
+      "setShortcutKeysFlagNote": "GlobalShortcutLoading::NoAutoloading",
+      "primaryKeys": [
+        268435489,
+        268435520,
+        268435491,
+        268435492,
+        268435493,
+        268435550,
+        268435494,
+        268435498,
+        268435496
+      ],
+      "primaryKeyNames": [
+        "Meta+!",
+        "Meta+@",
+        "Meta+#",
+        "Meta+$",
+        "Meta+%",
+        "Meta+^",
+        "Meta+&",
+        "Meta+*",
+        "Meta+("
+      ],
+      "qtMeta": 268435456,
+      "qtShift": 33554432,
+      "qtKeyDeadDiaeresis": 16781911,
+      "brAbnt2DeadKey": 285217367,
+      "shiftedDigitTemplate": 301989936,
+      "skipRule": "only rewrite when shortcutKeys(id) == [[[primary,0,0,0]]]",
+      "calls": [
+        {
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-1",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "member": "setShortcutKeys",
+          "action": [
+            "kwin",
+            "end4-move-desktop-1",
+            "KWin",
+            "end4-pC: Move window to desktop 1"
+          ],
+          "queries": [
+            [
+              [
+                268435489,
+                0,
+                0,
+                0
+              ],
+              [
+                301989937,
+                0,
+                0,
+                0
+              ]
+            ]
+          ],
+          "flags": 4
+        },
+        {
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-2",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "member": "setShortcutKeys",
+          "action": [
+            "kwin",
+            "end4-move-desktop-2",
+            "KWin",
+            "end4-pC: Move window to desktop 2"
+          ],
+          "queries": [
+            [
+              [
+                268435520,
+                0,
+                0,
+                0
+              ],
+              [
+                301989938,
+                0,
+                0,
+                0
+              ]
+            ]
+          ],
+          "flags": 4
+        },
+        {
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-3",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "member": "setShortcutKeys",
+          "action": [
+            "kwin",
+            "end4-move-desktop-3",
+            "KWin",
+            "end4-pC: Move window to desktop 3"
+          ],
+          "queries": [
+            [
+              [
+                268435491,
+                0,
+                0,
+                0
+              ],
+              [
+                301989939,
+                0,
+                0,
+                0
+              ]
+            ]
+          ],
+          "flags": 4
+        },
+        {
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-4",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-5",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "member": "setShortcutKeys",
+          "action": [
+            "kwin",
+            "end4-move-desktop-5",
+            "KWin",
+            "end4-pC: Move window to desktop 5"
+          ],
+          "queries": [
+            [
+              [
+                268435493,
+                0,
+                0,
+                0
+              ],
+              [
+                301989941,
+                0,
+                0,
+                0
+              ]
+            ]
+          ],
+          "flags": 4
+        },
+        {
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-6",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "member": "setShortcutKeys",
+          "action": [
+            "kwin",
+            "end4-move-desktop-6",
+            "KWin",
+            "end4-pC: Move window to desktop 6"
+          ],
+          "queries": [
+            [
+              [
+                268435550,
+                0,
+                0,
+                0
+              ],
+              [
+                285217367,
+                0,
+                0,
+                0
+              ],
+              [
+                301989942,
+                0,
+                0,
+                0
+              ]
+            ]
+          ],
+          "flags": 4
+        },
+        {
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-7",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "member": "setShortcutKeys",
+          "action": [
+            "kwin",
+            "end4-move-desktop-7",
+            "KWin",
+            "end4-pC: Move window to desktop 7"
+          ],
+          "queries": [
+            [
+              [
+                268435494,
+                0,
+                0,
+                0
+              ],
+              [
+                301989943,
+                0,
+                0,
+                0
+              ]
+            ]
+          ],
+          "flags": 4
+        },
+        {
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-8",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "member": "setShortcutKeys",
+          "action": [
+            "kwin",
+            "end4-move-desktop-8",
+            "KWin",
+            "end4-pC: Move window to desktop 8"
+          ],
+          "queries": [
+            [
+              [
+                268435498,
+                0,
+                0,
+                0
+              ],
+              [
+                301989944,
+                0,
+                0,
+                0
+              ]
+            ]
+          ],
+          "flags": 4
+        },
+        {
+          "member": "shortcutKeys",
+          "args": [
+            [
+              "kwin",
+              "end4-move-desktop-9",
+              "",
+              ""
+            ]
+          ]
+        },
+        {
+          "member": "setShortcutKeys",
+          "action": [
+            "kwin",
+            "end4-move-desktop-9",
+            "KWin",
+            "end4-pC: Move window to desktop 9"
+          ],
+          "queries": [
+            [
+              [
+                268435496,
+                0,
+                0,
+                0
+              ],
+              [
+                301989945,
+                0,
+                0,
+                0
+              ]
+            ]
+          ],
+          "flags": 4
+        }
+      ],
+      "index6Keys": [
+        268435550,
+        285217367,
+        301989942
+      ]
+    },
+    "kwinScriptShortcuts": [
+      {
+        "name": "end4-overview",
+        "keys": "Meta+Tab",
+        "event": "overview"
+      },
+      {
+        "name": "end4-sidebar-left",
+        "keys": "Meta+A",
+        "event": "sidebar-left"
+      },
+      {
+        "name": "end4-sidebar-right",
+        "keys": "Meta+Shift+A",
+        "event": "sidebar-right"
+      },
+      {
+        "name": "end4-settings",
+        "keys": "Meta+,",
+        "event": "settings"
+      },
+      {
+        "name": "end4-screenshot",
+        "keys": "Meta+Shift+S",
+        "event": "screenshot"
+      },
+      {
+        "name": "end4-clipboard",
+        "keys": "Meta+V",
+        "event": "clipboard"
+      },
+      {
+        "name": "end4-lock",
+        "keys": "Meta+L",
+        "event": "lock"
+      }
+    ],
+    "deadCode": [
+      "_desktop_count_for"
+    ]
+  }
+}

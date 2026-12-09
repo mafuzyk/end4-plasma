@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Region screenshot actions for the end4-pC KDE port.
+
+Replaces the Hyprland-era pipeline (grim + magick + wl-copy + swappy) with
+KWin-compatible equivalents:
+
+  copy    crop, save to the screenshot dir, copy to the clipboard if wl-copy
+          is available
+  save    crop and save
+  edit    crop and open the annotator (satty/swappy) if installed, otherwise
+          save and open the image
+  ocr     crop and run tesseract when available, else save
+  qr      crop and run zbarimg when available, else save
+
+Usage:
+  end4-screenshot-action <action> <source.png> <x> <y> <w> <h> [saveDir]
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from PIL import Image
+
+
+def screenshot_dir(explicit: str) -> Path:
+    if explicit:
+        return Path(explicit).expanduser()
+    pictures = Path.home() / "Pictures" / "Screenshots"
+    return pictures
+
+
+def copy_to_clipboard(path: Path) -> bool:
+    wl_copy = shutil.which("wl-copy")
+    if not wl_copy:
+        return False
+    try:
+        with path.open("rb") as handle:
+            subprocess.run([wl_copy, "--type", "image/png"], stdin=handle, check=False)
+        return True
+    except OSError:
+        return False
+
+
+def open_detached(argv: list[str]) -> None:
+    try:
+        subprocess.Popen(argv, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 6:
+        print(__doc__, file=sys.stderr)
+        return 2
+
+    action, source, x, y, width, height = argv[:6]
+    save_dir = argv[6] if len(argv) > 6 else ""
+
+    image = Image.open(source).convert("RGBA")
+    box = (int(x), int(y), int(x) + int(width), int(y) + int(height))
+    cropped = image.crop(box)
+
+    target_dir = screenshot_dir(save_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d_%H.%M.%S")
+    target = target_dir / f"screenshot-{stamp}.png"
+    cropped.save(target)
+
+    copied = copy_to_clipboard(target)
+
+    if action == "edit":
+        annotator = shutil.which("satty") or shutil.which("swappy")
+        if annotator:
+            open_detached([annotator, "-f", str(target)])
+        else:
+            open_detached(["xdg-open", str(target)])
+    elif action == "ocr":
+        tesseract = shutil.which("tesseract")
+        if tesseract:
+            subprocess.run([tesseract, str(target), "stdout"], check=False)
+    elif action == "qr":
+        zbar = shutil.which("zbarimg")
+        if zbar:
+            subprocess.run([zbar, "-q", str(target)], check=False)
+
+    status = "copied" if copied else "saved"
+    print(f"{status}: {target}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
