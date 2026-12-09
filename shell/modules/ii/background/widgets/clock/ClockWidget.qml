@@ -20,13 +20,14 @@ AbstractBackgroundWidget {
     readonly property bool forceCenter: (GlobalStates.screenLocked && Config.options.lock.centerClock)
     readonly property bool shouldShow: (!Config.options.background.widgets.clock.showOnlyWhenLocked || GlobalStates.screenLocked)
     readonly property string customClockColorKey: Config.options.background.widgets.clock.color ?? ""
-    readonly property color resolvedClockColor: {
-        if (customClockColorKey === "") return root.colText;
+    readonly property var customClockPaletteColor: {
+        if (customClockColorKey === "") return undefined;
         const propName = "col" + customClockColorKey.charAt(0).toUpperCase() + customClockColorKey.slice(1);
-        return Appearance.colors[propName] ?? root.colText;
+        return Appearance.colors[propName];
     }
+    readonly property color resolvedClockColor: customClockPaletteColor ?? root.colText
     property bool wallpaperSafetyTriggered: false
-    needsColText: clockStyle === "digital" || clockStyle === "daily"
+    needsColText: customClockPaletteColor === undefined && (clockStyle === "digital" || clockStyle === "daily")
     x: forceCenter ? ((root.screenWidth - root.width) / 2) : targetX
     y: forceCenter ? ((root.screenHeight - root.height) / 2) : targetY
     visibleWhenLocked: true

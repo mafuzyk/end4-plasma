@@ -1,6 +1,6 @@
 {
   "_presetMeta": {
-    "description": "A Plasma-style bottom panel with Material You colors."
+    "description": "A full-width Plasma-style panel with rounded Material You controls."
   },
   "panelFamily": "ii",
   "appearance": {
@@ -13,16 +13,42 @@
       "namedSchemeSecondary": ""
     }
   },
+  "background": {
+    "widgets": {
+      "clock": {
+        "enable": true,
+        "showOnlyWhenLocked": false,
+        "placementStrategy": "free",
+        "x": 1012,
+        "y": 76,
+        "style": "digital",
+        "color": "primaryFixed",
+        "digital": {
+          "adaptiveAlignment": false,
+          "showDate": true,
+          "animateChange": false,
+          "vertical": false,
+          "font": { "weight": 650, "width": 100, "roundness": 75, "size": 104 }
+        }
+      }
+    }
+  },
   "bar": {
     "bottom": true,
     "vertical": false,
-    "cornerStyle": 4,
+    "cornerStyle": 5,
     "showFrame": false,
     "showBackground": true,
     "followFrameColor": false,
     "groupColor": "layer1",
-    "borderless": "pills",
-    "widgetStyles": [],
+    "borderless": "separated",
+    "widgetStyles": [
+      { "mode": "separated", "widget": "launcherButton", "color": "primaryContainer", "radius": 18, "padding": 8 },
+      { "mode": "separated", "widget": "docktoPanel", "color": "transparent", "padding": 5 },
+      { "mode": "separated", "widget": "sysTray", "color": "secondaryContainer", "radius": 18, "padding": 8 },
+      { "mode": "separated", "widget": "systemIcons", "color": "primary", "radius": 18, "padding": 8 },
+      { "mode": "separated", "widget": "clockWidget", "color": "layer2", "radius": 18, "padding": 10 }
+    ],
     "autoHide": {
       "enable": false
     },

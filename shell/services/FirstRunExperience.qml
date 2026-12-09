@@ -13,7 +13,7 @@ Singleton {
     property string firstRunFileContent: "This file is just here to confirm you've been greeted :>"
     property string firstRunNotifSummary: "Welcome!"
     property string firstRunNotifBody: "Hit Super+/ for a list of keybinds"
-    property string defaultWallpaperPath: FileUtils.trimFileProtocol(`${Directories.assetsPath}/images/default_wallpaper.png`)
+    property string defaultWallpaperPath: FileUtils.trimFileProtocol(Directories.bundledPresetWallpaper)
     property string welcomeQmlPath: FileUtils.trimFileProtocol(Quickshell.shellPath("welcome.qml"))
 
     function load() {
@@ -42,9 +42,8 @@ Singleton {
     }
 
     function handleFirstRun() {
-        // Recreating the welcome marker after an upgrade must not replace
-        // the wallpaper selected by a user with an existing config.
-        if (!Config.options.background.wallpaperPath)
+        // A missing welcome marker does not make an existing profile new.
+        if (Config.freshProfile && !Config.options.background.wallpaperPath)
             Quickshell.execDetached([Directories.wallpaperSwitchScriptPath, root.defaultWallpaperPath])
 
         if (WM.compositor === "kwin")

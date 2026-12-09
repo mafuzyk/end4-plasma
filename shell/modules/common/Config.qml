@@ -10,6 +10,8 @@ Singleton {
     property string filePath: Directories.shellConfigPath
     property alias options: configOptionsJsonAdapter
     property bool ready: false
+    property bool initializingDefault: false
+    property bool freshProfile: false
     property int readWriteDelay: 50 // milliseconds
     property bool blockWrites: false
 
@@ -64,7 +66,10 @@ Singleton {
     Process {
         id: initDefault
         command: ["bash", Directories.presetsScriptPath, "--init-default", root.filePath]
+        stdout: StdioCollector { id: initResult }
         onExited: code => {
+            root.freshProfile = code === 0 && initResult.text.trim() === "created";
+            root.initializingDefault = false;
             if (code === 0) configFileView.reload();
             else console.warn("Could not initialize shell config:", root.filePath);
         }
@@ -77,11 +82,16 @@ Singleton {
         blockWrites: root.blockWrites
         onFileChanged: fileReloadTimer.restart()
         onAdapterUpdated: fileWriteTimer.restart()
-        onLoaded: root.ready = true
+        onLoaded: {
+            if (!root.initializingDefault) root.ready = true;
+        }
         onLoadFailed: error => {
-            if (error === FileViewError.FileNotFound) {
-                if (!root.ready) initDefault.running = true;
-                else writeAdapter();
+            if (error !== FileViewError.FileNotFound) return;
+            if (root.ready) {
+                writeAdapter();
+            } else if (!root.initializingDefault) {
+                root.initializingDefault = true;
+                initDefault.running = true;
             }
         }
 

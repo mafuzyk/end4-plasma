@@ -59,7 +59,9 @@ initialize_default() {
         printf '{}\n' > "$tmp" || { rm -f -- "$tmp"; return 1; }
     fi
     # The file appears atomically, and concurrent startup cannot replace it.
-    if ! ln -T -- "$tmp" "$file" 2>/dev/null && [ ! -e "$file" ] && [ ! -L "$file" ]; then
+    if ln -T -- "$tmp" "$file" 2>/dev/null; then
+        printf 'created\n'
+    elif [ ! -e "$file" ] && [ ! -L "$file" ]; then
         rm -f -- "$tmp"
         return 1
     fi
@@ -240,11 +242,18 @@ case "$action" in
         if [ -z "$preset_mode" ] && [ "$(jq -r '.appearance.uiBackground // ""' "$CONFIG_FILE")" = "oled" ]; then
             preset_mode="dark"
         fi
-        if [ -n "$preset_mode" ]; then
-            "$SWITCHWALL" --mode "$preset_mode" --noswitch
-        else
-            "$SWITCHWALL" --noswitch
+        switch_args=(--noswitch)
+        if $bundled; then
+            # The shipped layout never sets an existing profile's wallpaper.
+            # With an explicit image, switchwall only regenerates colors.
+            preset_wallpaper=$(jq -r '.background.wallpaperPath // ""' "$CONFIG_FILE")
+            [ -f "$preset_wallpaper" ] || exit 0
+            switch_args+=(--image "$preset_wallpaper")
         fi
+        if [ -n "$preset_mode" ]; then
+            switch_args=(--mode "$preset_mode" "${switch_args[@]}")
+        fi
+        "$SWITCHWALL" "${switch_args[@]}"
         ;;
     --install)
         preset_file="$PRESETS_DIR/${name}.json"

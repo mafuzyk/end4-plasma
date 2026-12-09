@@ -105,20 +105,33 @@ class PresetModeTests(unittest.TestCase):
     def test_fresh_config_gets_bundled_preset(self) -> None:
         config = self.config_dir / "config.json"
         config.unlink()
-        self.run_presets("--init-default")
+        initialized = self.run_presets("--init-default")
+        self.assertEqual(initialized.stdout.strip(), "created")
         expected = json.loads(self.bundled.read_text(encoding="utf-8"))
         del expected["_presetMeta"]
         self.assertEqual(json.loads(config.read_text(encoding="utf-8")), expected)
-        self.assertTrue(expected["bar"]["bottom"])
-        self.assertIn("docktoPanel", expected["bar"]["layouts"]["leftLayout"])
+        bar = expected["bar"]
+        self.assertTrue(bar["bottom"])
+        self.assertTrue(bar["showBackground"])
+        self.assertEqual(bar["cornerStyle"], 5)  # Full-width Panel, not M3 islands.
+        self.assertEqual(bar["borderless"], "separated")
+        self.assertEqual(bar["layouts"]["leftLayout"], ["launcherButton", "docktoPanel"])
+        self.assertEqual(bar["layouts"]["rightLayout"], ["sysTray", "systemIcons", "clockWidget"])
+        styles = {style["widget"]: style for style in bar["widgetStyles"]}
+        for widget in ("launcherButton", "sysTray", "systemIcons", "clockWidget"):
+            self.assertGreater(styles[widget]["radius"], 0)
+        self.assertEqual(styles["docktoPanel"]["color"], "transparent")
         self.assertFalse(expected["dock"]["enable"])
+        self.assertEqual(expected["background"]["widgets"]["clock"]["style"], "digital")
+        self.assertTrue(expected["background"]["widgets"]["clock"]["digital"]["showDate"])
         self.assertFalse(self.switchwall_log.exists())
 
     def test_initialization_never_changes_partial_existing_config(self) -> None:
         config = self.config_dir / "config.json"
         previous = b'{ "bar": {"bottom":false}, "audio": {"volume":40} }\n'
         config.write_bytes(previous)
-        self.run_presets("--init-default")
+        initialized = self.run_presets("--init-default")
+        self.assertEqual(initialized.stdout, "")
         self.assertEqual(config.read_bytes(), previous)
         self.assertFalse(self.switchwall_log.exists())
 
@@ -132,8 +145,10 @@ class PresetModeTests(unittest.TestCase):
         self.assertFalse(target.exists())
 
     def test_default_can_be_reapplied_after_a_custom_preset(self) -> None:
+        wallpaper = self.home / "current-wallpaper.png"
+        wallpaper.touch()
         self.write_config({
-            "background": {"wallpaperPath": "/fixture/current-wallpaper.png"},
+            "background": {"wallpaperPath": str(wallpaper)},
             "dock": {"pinnedApps": ["fixture-app"]},
             "bar": {"weather": {"city": "fixture-city"}, "screenList": ["fixture-output"]},
         })
@@ -145,13 +160,23 @@ class PresetModeTests(unittest.TestCase):
         self.run_presets("--apply-default")
         switched = json.loads(config.read_text(encoding="utf-8"))
         self.assertTrue(switched["bar"]["bottom"])
+        self.assertEqual(switched["bar"]["cornerStyle"], 5)
+        self.assertEqual(switched["bar"]["borderless"], "separated")
         self.assertEqual(switched["bar"]["layouts"]["rightLayout"][-1], "clockWidget")
         self.assertFalse(switched["dock"]["enable"])
         self.assertEqual(switched["dock"]["pinnedApps"], ["fixture-app"])
         self.assertEqual(switched["bar"]["weather"]["city"], "fixture-city")
         self.assertEqual(switched["bar"]["screenList"], ["fixture-output"])
-        self.assertEqual(switched["background"]["wallpaperPath"], "/fixture/current-wallpaper.png")
-        self.assertEqual(self.switchwall_log.read_text(encoding="utf-8").splitlines(), ["--noswitch"] * 3)
+        self.assertEqual(switched["background"]["wallpaperPath"], str(wallpaper))
+        regenerate = f"--noswitch --image {wallpaper}"
+        self.assertEqual(self.switchwall_log.read_text(encoding="utf-8").splitlines(),
+                         [regenerate, "--noswitch", regenerate])
+
+    def test_reapplying_default_without_wallpaper_does_not_set_one(self) -> None:
+        self.run_presets("--apply-default")
+        data = json.loads((self.config_dir / "config.json").read_text(encoding="utf-8"))
+        self.assertNotIn("wallpaperPath", data["background"])
+        self.assertFalse(self.switchwall_log.exists())
 
     def test_invalid_bundled_preset_does_not_overwrite_active_config(self) -> None:
         self.bundled.write_text("[]", encoding="utf-8")

@@ -20,7 +20,7 @@ Singleton {
 
     readonly property string bundledTitle: Translation.tr("Plasma Material")
     readonly property string bundledPath: Quickshell.shellPath("defaults/presets/plasma-material.json")
-    readonly property string bundledWallpaper: Quickshell.shellPath("assets/images/default_wallpaper.png")
+    readonly property string bundledWallpaper: Directories.bundledPresetWallpaper
     readonly property string bundledDescription: Translation.tr("The default layout. Keeps your wallpaper when applied.")
 
     FolderListModel {

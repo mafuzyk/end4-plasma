@@ -231,6 +231,7 @@ Singleton {
         property color colOnLayer4: m3colors.m3onSurface;
         // Primary
         property color colPrimary: Config?.options.background.widgets.glass.enable ? ColorUtils.transparentize(m3colors.m3primary, 0.1) : m3colors.m3primary
+        readonly property color colPrimaryFixed: m3colors.m3primaryFixed
         property color colOnPrimary: m3colors.m3onPrimary
         property color colPrimaryHover: ColorUtils.mix(colors.colPrimary, colLayer1Hover, 0.87)
         property color colPrimaryActive: ColorUtils.mix(colors.colPrimary, colLayer1Active, 0.7)
