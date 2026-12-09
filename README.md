@@ -66,15 +66,30 @@ The legacy `kde/install.sh` provides a dedicated login entry. Its changes aren't
 
 ## Updates and recovery
 
-Open **Settings → About → Update Dots**, or use the same action on the dashboard. Both open the updater in Kitty. You can also run it from an interactive terminal:
+### How releases work
+
+- **The shell comes from Git.** The bar, dock, settings, and other Quickshell changes land on `main`. They don't need a new tag or a compiled download.
+- **GitHub Releases ship the Rust bridge.** The bridge lets the shell talk to KWin. When the Rust binary changes, we publish a new version of it in [Releases](https://github.com/mafuzyk/end4-plasma/releases). The shell's checkout tells the installer exactly which bridge release to use, so a shell-only change can keep using the same binary.
+
+### Update from inside end4-plasma
+
+Once you've installed end4-plasma with the standard installer, open **Settings → About → Update Dots** or click **Update Dots** on the dashboard. This is separate from **Update system**, which updates your distro packages.
+
+![The end4-plasma dashboard showing Update Dots beside Update system](.github/assets/screenshots/update-dots-dashboard.webp)
+
+The updater opens in Kitty. It fetches the official Git branch, stages the new checkout separately, and shows you both commit IDs before asking you to confirm. If you use the prebuilt Rust bridge, it fetches the binary from the release pinned by that checkout and checks the file size and SHA-256. It doesn't just grab the newest release, and you don't need Cargo.
+
+Log out and back in to load the new shell. The updater refuses to overwrite local changes and leaves your system packages and display manager alone.
+
+If you migrated from an older manual installation, the updater may stop when it finds files the transactional installer doesn't own. Don't bypass that check; check which old files it reports before proceeding.
+
+You can also run it from an interactive terminal in the installed checkout:
 
 ```sh
 python3 shell/scripts/end4-plasma-update.py
 ```
 
-The updater needs a clean checkout installed with the transactional installer. It follows `main` or `master` at [mafuzyk/end4-plasma](https://github.com/mafuzyk/end4-plasma), stages the new revision separately, and shows both commit IDs before you confirm. It stops rather than overwrite local changes. On a Rust install, a new release pin lets it update the bridge without Cargo.
-
-Log out and back in to use the new version. Updating doesn't change system packages or switch your display manager.
+### Rollback and uninstall
 
 To undo one transaction, keep the checkouts and use the rollback ID printed by the installer or updater:
 
