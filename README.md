@@ -12,7 +12,7 @@ Run the [end4-pC](https://github.com/pctrade/end4-pC) desktop in a KDE Plasma 6 
 
 ![end4-plasma desktop with a terminal reporting KDE Plasma and KWin (Wayland)](.github/assets/screenshots/plasma-kwin-terminal.webp)
 
-The terminal shows KDE Plasma and KWin (Wayland) running alongside the end4 desktop. The wallpaper is from a personal preset and isn't bundled.
+The terminal shows KDE Plasma and KWin (Wayland) running alongside the end4 desktop. The wallpaper comes from the **Ryuko** online preset and isn't bundled with the installation.
 
 <details>
 <summary>Desktop widgets without open windows</summary>

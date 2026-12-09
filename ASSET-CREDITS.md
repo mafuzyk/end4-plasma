@@ -12,7 +12,7 @@ The bundled handwriting fonts have their own
 [license notices](shell/assets/fonts/handwriting/LICENSES.txt).
 
 The desktop capture in the README was provided by the maintainer. The
-third-party wallpaper visible in that capture is shown only to illustrate
+third-party wallpaper visible in the README captures comes from the Ryuko online preset and is shown only to illustrate
 a customized desktop; it is not shipped as a wallpaper or covered by the
 project license. The SDDM preview uses the bundled dark background and
 fictional test data.
