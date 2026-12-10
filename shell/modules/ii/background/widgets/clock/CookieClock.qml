@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 
+import qs
 import qs.services
 import qs.modules.common
 import qs.modules.common.widgets
@@ -8,6 +9,7 @@ import QtQuick
 import QtQuick.Layouts
 import Qt5Compat.GraphicalEffects
 import Quickshell.Io
+import Quickshell.Wayland
 
 import qs.modules.ii.background.widgets.clock.dateIndicator
 import qs.modules.ii.background.widgets.clock.minuteMarks
@@ -83,12 +85,34 @@ Item {
     }
 
     property bool useSineCookie: Config.options.background.widgets.clock.cookie.useSineCookie
+
+    // Decorative rotation is a continuous animation: without a pause it keeps
+    // the whole shell repainting at 60 fps forever, even when nothing changed.
+    // IdleMonitor pauses it after a minute without input, and it resumes in
+    // place (paused holds the current angle, so there is no visual jump).
+    IdleMonitor {
+        id: idleMonitor
+        timeout: 60
+    }
+
+    // Popups cover the desktop clock anyway. Pausing the rotation while one is
+    // open frees the GUI thread and GPU for the interaction that needs them.
+    readonly property bool overlayActive: GlobalStates.settingsOpen
+        || GlobalStates.overviewOpen
+        || GlobalStates.searchOpen
+        || GlobalStates.regionSelectorOpen
+        || GlobalStates.wallpaperSelectorOpen
+        || GlobalStates.overlayOpen
+        || GlobalStates.sidebarLeftOpen
+        || GlobalStates.sidebarRightOpen
+
     Item {
         id: cookieContainer
         anchors.fill: parent
 
         RotationAnimation on rotation {
             running: Config.options.background.widgets.clock.cookie.constantlyRotate
+            paused: idleMonitor.isIdle || root.overlayActive
             duration: 30000
             easing.type: Easing.Linear
             loops: Animation.Infinite
