@@ -91,7 +91,7 @@ __all__ = [
     "load_manifest",
 ]
 
-REQUIRED_TOOLS = ("qs", "kwin_wayland", "python3", "qdbus6", "kscreen-doctor")
+REQUIRED_TOOLS = ("qs", "kwin_wayland", "python3", "qdbus6", "kscreen-doctor", "jq")
 OPTIONAL_TOOLS = ("cargo", "cliphist", "wl-copy", "PyQt6", "cava", "matugen")
 # Fixed tool -> Arch package-name map (core/extra names, verified against
 # ``pacman -Qo`` on a stock Arch guest). Preflight derives the missing-package
@@ -104,6 +104,7 @@ TOOL_PACKAGES = {
     "python3": "python",
     "qdbus6": "qt6-tools",
     "kscreen-doctor": "libkscreen",
+    "jq": "jq",
     "cargo": "rust",
     "cliphist": "cliphist",
     "wl-copy": "wl-clipboard",

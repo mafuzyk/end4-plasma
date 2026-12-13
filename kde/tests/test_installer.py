@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT))
 
 from kde.installer import backend  # noqa: E402
 
-REQUIRED_STUBS = ("qs", "kwin_wayland", "python3", "qdbus6", "kscreen-doctor")
+REQUIRED_STUBS = ("qs", "kwin_wayland", "python3", "qdbus6", "kscreen-doctor", "jq")
 OPTIONAL_STUBS = ("cliphist", "wl-paste", "matugen", "wl-copy")
 EXTRA_STUBS = ("systemctl", "kwriteconfig6", "pacman", "pkexec")
 DRY_RUN_NOISE = ("ReferenceError",)
@@ -160,6 +160,13 @@ class PreflightTests(InstallerTestCase):
 
 
 class PackageProvisioningTests(InstallerTestCase):
+    def test_preflight_provisions_jq_for_online_presets(self):
+        sandbox = self.make_sandbox()
+        (sandbox.bin / "jq").unlink()
+        report = backend.preflight(sandbox.env)
+        self.assertIn("jq", report.missing_required)
+        self.assertIn("jq", report.missing_packages)
+
     def test_preflight_maps_missing_tools_to_official_packages(self):
         sandbox = self.make_sandbox(with_optional=False)
         report = backend.preflight(sandbox.env)
@@ -385,12 +392,11 @@ class PackageProvisioningTests(InstallerTestCase):
 
     def test_install_missing_packages_nothing_missing(self):
         sandbox = self.make_sandbox(with_cargo=True)
-        # cava is never stubbed; remove it from the equation by accepting its
-        # package as the only missing one and checking the no-op path via a
-        # fully stubbed PATH instead.
+        # Simulate a fully provisioned host, including the optional Python module.
         _write_executable(sandbox.bin / "cava")
-        with mock.patch("subprocess.run") as run:
-            result = backend.install_missing_packages(sandbox.env)
+        with mock.patch("importlib.util.find_spec", return_value=object()):
+            with mock.patch("subprocess.run") as run:
+                result = backend.install_missing_packages(sandbox.env)
         self.assertTrue(result.ok)
         self.assertEqual(result.packages, ())
         run.assert_not_called()
